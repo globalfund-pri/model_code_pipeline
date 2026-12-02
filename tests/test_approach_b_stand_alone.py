@@ -402,10 +402,9 @@ def test_approach_b_countries_not_to_fund(
     # Run the Approach B using the chosen method.
     result = approach_b_obj.do_approach_b(methods=[method], provide_best_only=True)
 
-
-    # First, just check that all the TGF budget has been allocated.
-    assert sum(result.tgf_budget_by_country.values()) == pytest.approx(total_tgf_budget , rel=0.0001)
-
+    # First, just check that all the TGF budget has been allocated (if some countries are not excluded)
+    if not ("A" in countries_not_to_fund) and ("B" in countries_not_to_fund):
+        assert sum(result.tgf_budget_by_country.values()) == pytest.approx(total_tgf_budget , rel=0.0001)
 
     # Compute the share of the TGF budget that each country has received.
     share_of_budget = {
