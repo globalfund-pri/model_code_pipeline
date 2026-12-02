@@ -341,27 +341,6 @@ def test_optimisation_using_dummy_country_profiles_when_tgf_funding_is_large(tmp
 
 # --- Test Suite for Forcing Certain Countries to Not Received Global Fund Funding ----
 
-@pytest.fixture
-def build_approach_b(database):
-    def create_approach_b_with_exclusions(countries_not_to_fund=None):
-        parameters = Parameters(path_to_data_for_tests / "parameters.toml")
-
-        # Overwrite 'APPROACH_B_COUNTRIES_NOT_TO_FUND' with argument about countries not to fund
-        parameters.int_store["APPROACH_B_COUNTRIES_NOT_TO_FUND"] = list(
-            countries_not_to_fund or []
-        )
-
-        # Return the Approach B object in an Analysis instance (with updated parameters)
-        return Analysis(
-            database=database,
-            tgf_funding=TgfFunding(path_to_data_for_tests / "tgf_funding.csv"),
-            non_tgf_funding=NonTgfFunding(path_to_data_for_tests / "non_tgf_funding.csv"),
-            parameters=parameters,
-        )._approach_b()
-
-    return create_approach_b_with_exclusions
-
-
 @pytest.mark.parametrize(
     "method",                       # <--- iterate over all the approach_b methods
     [
@@ -390,17 +369,17 @@ def build_approach_b(database):
     ],
 )
 def test_approach_b_countries_not_to_fund(
-    build_approach_b, method, countries_not_to_fund, expected_budget_shares
+    analysis, method, countries_not_to_fund, expected_budget_shares
 ):
+    # Create Approach B object (without any restrictions on which countries should receive TGF funding)
+    unrestricted = ApproachB(**analysis.get_data_frames_for_approach_b())
+    total_tgf_budget = unrestricted.tgf_budget
 
-    # Get the Approach B object, with the specified countries not to fund.
-    approach_b_obj = build_approach_b(countries_not_to_fund)
+    # Create Approach B object (with restrictions on which countries should receive TGF funding)
+    restricted = ApproachB(**analysis.get_data_frames_for_approach_b(), countries_not_to_fund=countries_not_to_fund)
 
-    # Store the total TGF budget.
-    total_tgf_budget = approach_b_obj.tgf_budget
-
-    # Run the Approach B using the chosen method.
-    result = approach_b_obj.do_approach_b(methods=[method], provide_best_only=True)
+    # Run the chosen optimisation method on the ApproachB object with the restrictions
+    result = restricted.do_approach_b(methods=[method], provide_best_only=True)
 
     # First, just check that all the TGF budget has been allocated (if some countries are not excluded)
     if not ("A" in countries_not_to_fund) and ("B" in countries_not_to_fund):
@@ -417,9 +396,6 @@ def test_approach_b_countries_not_to_fund(
     if expected_budget_shares is not None:
         for country, expected_share in expected_budget_shares.items():
             assert share_of_budget[country] == pytest.approx(expected_share, rel=0.0001)
-
-    # Evaluate the allocation against the original non-TGF budgets and health curves.
-    unrestricted = build_approach_b()  # A new approach B object with no countries excluded.
 
     # - check all countries represented and they the non-TGF budgets are the same as in the unrestricted approach B object
     assert result.tgf_budget_by_country.keys() == unrestricted.tgf_budgets.keys()
