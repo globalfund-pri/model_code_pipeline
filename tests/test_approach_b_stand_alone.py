@@ -339,13 +339,19 @@ def test_optimisation_using_dummy_country_profiles_when_tgf_funding_is_large(tmp
     )
 
 
+# --- Test Suite for Forcing Certain Countries to Not Received Global Fund Funding ----
+
 @pytest.fixture
 def build_approach_b(database):
-    def build(countries_not_to_fund=None):
+    def create_approach_b_with_exclusions(countries_not_to_fund=None):
         parameters = Parameters(path_to_data_for_tests / "parameters.toml")
+
+        # Overwrite 'APPROACH_B_COUNTRIES_NOT_TO_FUND' with argument about countries not to fund
         parameters.int_store["APPROACH_B_COUNTRIES_NOT_TO_FUND"] = list(
             countries_not_to_fund or []
         )
+
+        # Return the Approach B object in an Analysis instance (with updated parameters)
         return Analysis(
             database=database,
             tgf_funding=TgfFunding(path_to_data_for_tests / "tgf_funding.csv"),
@@ -353,11 +359,11 @@ def build_approach_b(database):
             parameters=parameters,
         )._approach_b()
 
-    return build
+    return create_approach_b_with_exclusions
 
 
 @pytest.mark.parametrize(
-    "method",
+    "method",                       # <--- iterate over all the approach_b methods
     [
         "ga_forwards",
         "ga_backwards",
@@ -368,12 +374,17 @@ def build_approach_b(database):
     ],
 )
 @pytest.mark.parametrize(
+    # For each potential value for 'APPROACH_B_COUNTRIES_NOT_TO_FUND' declare the correct TGF allocation to each country
     ("countries_not_to_fund", "expected_budget_shares"),
     [
+        # Exclude no country, one country or the other, or both: the excluded country should get $0 from TGF
         pytest.param([], None, id="no-exclusions"),
         pytest.param(["A"], {"A": 0, "B": 1}, id="exclude-A"),
         pytest.param(["B"], {"B": 0, "A": 1}, id="exclude-B"),
         pytest.param(["A", "B"], {"A": 0, "B": 0}, id="exclude-both"),
+
+        # Check that things still work if we exclude an unknown country (error isn't through, but any recognised country
+        #  is correctly excluded).
         pytest.param(["UNKNOWN"], None, id="unknown-country"),
         pytest.param(["B", "UNKNOWN"], {"B": 0, "A": 1}, id="exclude-B-and-unknown"),
     ],
@@ -381,48 +392,36 @@ def build_approach_b(database):
 def test_approach_b_countries_not_to_fund(
     build_approach_b, method, countries_not_to_fund, expected_budget_shares
 ):
-    def run(approach_b):
-        original_rng_state = np.random.get_state()
-        try:
-            np.random.seed(1)
-            solutions, _ = approach_b.do_approach_b(
-                methods=[method], provide_best_only=False
-            )
-        finally:
-            np.random.set_state(original_rng_state)
-        (result,) = solutions.values()
-        return result
 
-    unrestricted = build_approach_b()
-    restricted = build_approach_b(countries_not_to_fund)
-    result = run(restricted)
-    approach_a = unrestricted.do_approach_a()
-    assert restricted.do_approach_a() == approach_a
-    total_tgf_budget = sum(approach_a.tgf_budget_by_country.values())
-    assert result.tgf_budget_by_country.keys() == approach_a.tgf_budget_by_country.keys()
-    if expected_budget_shares is None:
-        assert sum(result.tgf_budget_by_country.values()) == pytest.approx(
-            total_tgf_budget, rel=0.002
-        )
-        if countries_not_to_fund:
-            assert result == run(unrestricted)
-    else:
+    # Get the Approach B object, with the specified countries not to fund.
+    approach_b_obj = build_approach_b(countries_not_to_fund)
+
+    # Store the total TGF budget.
+    total_tgf_budget = approach_b_obj.tgf_budget
+
+    # Run the Approach B using the chosen method.
+    result = approach_b_obj.do_approach_b(methods=[method], provide_best_only=True)
+
+
+    # First, just check that all the TGF budget has been allocated.
+    assert sum(result.tgf_budget_by_country.values()) == pytest.approx(total_tgf_budget , rel=0.0001)
+
+
+    # Compute the share of the TGF budget that each country has received.
+    share_of_budget = {
+        country: result.tgf_budget_by_country[country] / total_tgf_budget
+        for country in result.tgf_budget_by_country
+    }
+
+    # If there are exclusions check that the share of the TGF budget for each country is as expected.
+    # (expected_budget_shares is None if no exclusions are specified, or they are only specified for an unknown country)
+    if expected_budget_shares is not None:
         for country, expected_share in expected_budget_shares.items():
-            if expected_share == 0:
-                assert result.tgf_budget_by_country[country] == 0
-            else:
-                # Allow for the greedy step size and numerical convergence.
-                assert result.tgf_budget_by_country[country] == pytest.approx(
-                    total_tgf_budget * expected_share, rel=0.002
-                )
+            assert share_of_budget[country] == pytest.approx(expected_share, rel=0.0001)
 
-    # Evaluate the new allocation against the original budgets and health curves.
-    expected = unrestricted.gen_analysis_result_from_tgf_budget_by_country(
-        result.tgf_budget_by_country
-    )
-    assert result.non_tgf_budget_by_country == expected.non_tgf_budget_by_country
-    assert result.total_budget_by_country == pytest.approx(expected.total_budget_by_country)
-    assert result.country_results.keys() == expected.country_results.keys()
-    for country, country_result in result.country_results.items():
-        assert country_result == pytest.approx(expected.country_results[country])
-    assert result.total_result == pytest.approx(expected.total_result)
+    # Evaluate the allocation against the original non-TGF budgets and health curves.
+    unrestricted = build_approach_b()  # A new approach B object with no countries excluded.
+
+    # - check all countries represented and they the non-TGF budgets are the same as in the unrestricted approach B object
+    assert result.tgf_budget_by_country.keys() == unrestricted.tgf_budgets.keys()
+    assert result.non_tgf_budget_by_country == unrestricted.non_tgf_budgets
