@@ -337,3 +337,92 @@ def test_optimisation_using_dummy_country_profiles_when_tgf_funding_is_large(tmp
             solutions['ga: backwards'].total_result.cost]),
         rtol=0.001
     )
+
+
+@pytest.fixture
+def build_approach_b(database):
+    def build(countries_not_to_fund=None):
+        parameters = Parameters(path_to_data_for_tests / "parameters.toml")
+        parameters.int_store["APPROACH_B_COUNTRIES_NOT_TO_FUND"] = list(
+            countries_not_to_fund or []
+        )
+        return Analysis(
+            database=database,
+            tgf_funding=TgfFunding(path_to_data_for_tests / "tgf_funding.csv"),
+            non_tgf_funding=NonTgfFunding(path_to_data_for_tests / "non_tgf_funding.csv"),
+            parameters=parameters,
+        )._approach_b()
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "ga_forwards",
+        "ga_backwards",
+        "global_start_at_a",
+        "global_start_at_random",
+        "local_start_at_a",
+        "local_start_at_random",
+    ],
+)
+@pytest.mark.parametrize(
+    ("countries_not_to_fund", "expected_budget_shares"),
+    [
+        pytest.param([], None, id="no-exclusions"),
+        pytest.param(["A"], {"A": 0, "B": 1}, id="exclude-A"),
+        pytest.param(["B"], {"B": 0, "A": 1}, id="exclude-B"),
+        pytest.param(["A", "B"], {"A": 0, "B": 0}, id="exclude-both"),
+        pytest.param(["UNKNOWN"], None, id="unknown-country"),
+        pytest.param(["B", "UNKNOWN"], {"B": 0, "A": 1}, id="exclude-B-and-unknown"),
+    ],
+)
+def test_approach_b_countries_not_to_fund(
+    build_approach_b, method, countries_not_to_fund, expected_budget_shares
+):
+    def run(approach_b):
+        original_rng_state = np.random.get_state()
+        try:
+            np.random.seed(1)
+            solutions, _ = approach_b.do_approach_b(
+                methods=[method], provide_best_only=False
+            )
+        finally:
+            np.random.set_state(original_rng_state)
+        (result,) = solutions.values()
+        return result
+
+    unrestricted = build_approach_b()
+    restricted = build_approach_b(countries_not_to_fund)
+    result = run(restricted)
+    approach_a = unrestricted.do_approach_a()
+    assert restricted.do_approach_a() == approach_a
+    total_tgf_budget = sum(approach_a.tgf_budget_by_country.values())
+    assert result.tgf_budget_by_country.keys() == approach_a.tgf_budget_by_country.keys()
+    if expected_budget_shares is None:
+        assert sum(result.tgf_budget_by_country.values()) == pytest.approx(
+            total_tgf_budget, rel=0.002
+        )
+        if countries_not_to_fund:
+            assert result == run(unrestricted)
+    else:
+        for country, expected_share in expected_budget_shares.items():
+            if expected_share == 0:
+                assert result.tgf_budget_by_country[country] == 0
+            else:
+                # Allow for the greedy step size and numerical convergence.
+                assert result.tgf_budget_by_country[country] == pytest.approx(
+                    total_tgf_budget * expected_share, rel=0.002
+                )
+
+    # Evaluate the new allocation against the original budgets and health curves.
+    expected = unrestricted.gen_analysis_result_from_tgf_budget_by_country(
+        result.tgf_budget_by_country
+    )
+    assert result.non_tgf_budget_by_country == expected.non_tgf_budget_by_country
+    assert result.total_budget_by_country == pytest.approx(expected.total_budget_by_country)
+    assert result.country_results.keys() == expected.country_results.keys()
+    for country, country_result in result.country_results.items():
+        assert country_result == pytest.approx(expected.country_results[country])
+    assert result.total_result == pytest.approx(expected.total_result)
