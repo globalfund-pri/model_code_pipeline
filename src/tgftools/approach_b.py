@@ -1176,6 +1176,7 @@ class Optimisers:
             )
             # If no countries are excluded and we're using non-random start, preserve the input 'Approach A' allocations...
             if not self.approach_b.countries_not_to_fund:
+                assert start.sum() <= self.approach_b.tgf_budget  # check that this allocation does not exceed total tgf budget
                 return start
             # ... otherwise, we have to do some readjustment to make sure that all TGF budget is shared among eligible countries (same as we have to do from the random start)
             start = np.clip(start, 0.0, capacity)

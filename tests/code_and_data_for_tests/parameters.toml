@@ -23,8 +23,7 @@ APPROACH_B_METHODS = [              # Methods for optimisation, see ApproachB cl
             "local_start_at_random",
             "local_start_at_random",  # <-- repeats so that different random starting points are used
             "local_start_at_random"]
-APPROACH_B_COUNTRIES_NOT_TO_FUND = [        # A list of countries that are forced to receive $0 from TGF
-]
+APPROACH_B_COUNTRIES_NOT_TO_FUND = []       # A list of countries that are forced to receive $0 from TGF
 
 
 # Definition of the Scenarios defined the model results
