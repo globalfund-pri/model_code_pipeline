@@ -835,28 +835,34 @@ class GreedyAlgorithm:
         """Return a list of Results for a sequence of program costs. This pre-processing step improves the efficiency
         of the algorithm by avoiding repeated calls to 'get_results_for_a_cost' in the Country.
 
-        * If increment is positive, the sequence goes from `minimum_cost` to the GP cost for the country;
-        * If increment is negative, the sequence goes from the GP cost for the country to the `minimum_cost`.
+        * If increment is positive, the sequence goes from `minimum_cost` to the GP cost,
+          or stays at `minimum_cost` if non-TGF funding already covers the GP.
+        * If increment is negative, the sequence starts at the greater of GP cost and `minimum_cost`
+          and ends at `minimum_cost`.
 
         A list of len >= 1 is returned (the first position is for the starting_cost).
         """
         assert np.isfinite(increments), "Increment must be finite!"
 
-        if increments > 0:
+        if country.gp.cost <= minimum_cost:
+            # Non-TGF funding already covers the GP, so there is no TGF to add or remove.
+            steps = [minimum_cost]
+        elif increments > 0:
+            # Steps in positive increments from the non-TGF cost to the GP cost
             steps = [minimum_cost] + list(np.arange(minimum_cost + increments, country.gp.cost, increments))
-            return [
-                country.get_result_for_a_cost(_b)
-                for _b in steps
-            ]
+            # Include the GP cost even when the country can only absorb part
+            # of the last increment.
+            steps.append(country.gp.cost)
         else:
+            # Steps in negative increments from the GP cost to the non-TGF cost
             steps = [country.gp.cost] + list(np.arange(country.gp.cost + increments, minimum_cost, increments))
-            return [
-                country.get_result_for_a_cost(_b)
-                for _b in steps
-            ]
+            # Include the non-TGF baseline so the search can remove the last
+            # dollars of TGF even when a full decrement would go below zero.
+            steps.append(minimum_cost)
+        return [country.get_result_for_a_cost(cost) for cost in steps]
 
     def find_country_where_next_pop_leads_to_greatest_reduc_in_objfn(
-        self, states
+        self, states, max_increment: Optional[float] = None
     ) -> Optional[str]:
         """Returns the country symbol for which the next `pop` operation on its list would lead to the greatest
         reduction in the objective function; or None, if no more `pop`s are possible."""
@@ -877,11 +883,16 @@ class GreedyAlgorithm:
             # ... in which, results for all countries other than `_country_to_try` are at their current level of funding
             __tmp_results = [states[_c][0] for _c in states if _c != _country_to_try]
 
-            # ... and the `_country_to_try` is at increased funding (if there can be increased funding)
-            if len(states[_country_to_try]) >= 2:
-                __tmp_results.append(states[_country_to_try][1])
-            else:
-                __tmp_results.append(states[_country_to_try][0])
+            next_result = states[_country_to_try][1]
+            if max_increment is not None:
+                # In the last forward round, compare the impact of the
+                # affordable part of each country's next step.
+                affordable_cost = states[_country_to_try][0].cost + max_increment
+                if next_result.cost > affordable_cost:
+                    next_result = self._database.data[_country_to_try].get_result_for_a_cost(
+                        affordable_cost
+                    )
+            __tmp_results.append(next_result)
 
             reduction_in_obj_function_by_country[
                 _country_to_try
@@ -922,19 +933,27 @@ class GreedyAlgorithm:
             starting_cost=non_tgf_budget_by_country, budget_increment=budget_increment
         )
 
-        while tgf_budget > sum(tgf_allocation.values()):
+        while (remaining_budget := tgf_budget - sum(tgf_allocation.values())) > 0:
             # Determine the country for which the objective function is most reduced for the next increment:
             allocate_increment_to = (
                 self.find_country_where_next_pop_leads_to_greatest_reduc_in_objfn(
-                    states
+                    states,
+                    max_increment=remaining_budget if remaining_budget < budget_increment else None,
                 )
             )
 
             if allocate_increment_to:
-                tgf_allocation[
-                    allocate_increment_to
-                ] += budget_increment  # Record the allocation
-                states[allocate_increment_to].pop(0)  # Update the states accordingly
+                country = allocate_increment_to
+                next_allocation = states[country][1].cost - non_tgf_budget_by_country[country]
+                affordable_allocation = tgf_allocation[country] + remaining_budget
+
+                # A partial step can reach the country cap or exhaust the
+                # remaining pool, whichever comes first.
+                tgf_allocation[country] = min(next_allocation, affordable_allocation)  # Record allocation
+
+                if next_allocation >= affordable_allocation:
+                    break
+                states[country].pop(0)  # Update the states
             else:
                 # No country can absorb the next increment
                 break
@@ -987,8 +1006,13 @@ class GreedyAlgorithm:
             )
 
             if allocate_decrement_to:
-                tgf_allocation[allocate_decrement_to] -= budget_decrement  # Record decrement
                 states[allocate_decrement_to].pop(0)  # Update the states accordingly
+                # Use the actual cost of the new state, since the last step
+                # to the non-TGF baseline may be smaller than the decrement.
+                tgf_allocation[allocate_decrement_to] = (
+                    states[allocate_decrement_to][0].cost
+                    - non_tgf_budget_by_country[allocate_decrement_to]
+                )
             else:
                 # No country can absorb the next increment
                 break
