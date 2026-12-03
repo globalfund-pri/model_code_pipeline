@@ -72,6 +72,8 @@ class ApproachB:
         # <--- This is country|cost (one row per country)
         tgf_budgets: pd.DataFrame,
         # <--- This is country|cost (one row per country)
+        countries_not_to_fund: Optional[Iterable[str]] = None,
+        # <--- This is a list of countries that should not receive any TGF funding
     ):
         # Create database of country level information
         self.dataset = ApproachBDataSet(model_results=model_results)
@@ -82,6 +84,15 @@ class ApproachB:
             tgf_budgets.set_index("country")["value"].fillna(0.0).to_dict()
         )
         self.tgf_budget = sum(self.tgf_budgets.values())
+
+        # The exclusion list constrains the TGF dollars allocated by
+        # Approach B. Keep every modelled country in the dataset and keep the
+        # original TGF pool available for redistribution. Unknown country codes have no effect.
+        exclusions = () if countries_not_to_fund is None else countries_not_to_fund
+        self.countries_not_to_fund = frozenset(exclusions).intersection(self.dataset.countries)
+        self.tgf_eligible_countries = tuple(
+            c for c in self.dataset.countries if c not in self.countries_not_to_fund
+        )  # NB. This tuple is the definitive order of the countries, that is used in all the solving routines.
 
         # Instantiate classes that that will do the optimisations
         self.greedy_algorithm = GreedyAlgorithm(self)
@@ -239,7 +250,10 @@ class ApproachB:
                 assert (sum(x) <= self.tgf_budget) or np.isclose(
                     sum(x), self.tgf_budget, rtol=1e-4
                 ), f'Error in the solution for method "{sol}"'
-                assert all(x >= 0), f'Error in the solution for method "{sol}"'
+                assert all(x >= 0), f'Error in the solution for method "{sol}": negative values for the TGF allocation.'
+                assert all(
+                    solutions[sol][country] == 0.0 for country in self.countries_not_to_fund
+                ), f'Error in the solution for method "{sol}": an excluded country has received TGF money in error.'
 
                 # Get portfolio level health impact of the solution:
                 optimised_impact[sol] = self.eval_objective_function(
@@ -256,9 +270,12 @@ class ApproachB:
 
         # Favoured solution
         best_sol = min(optimised_impact, key=optimised_impact.get)
+        budget_share = (
+            sum(solutions[best_sol].values()) / self.tgf_budget if self.tgf_budget else 0.0
+        )
         pprint(
             f"* Best solution from: {best_sol}. "
-            f"It spends {round(100.0 * (np.array(list(solutions[best_sol].values())).sum() / self.tgf_budget), 2)}"
+            f"It spends {round(100.0 * budget_share, 2)}"
             f"% of the TGF budget."
         )
 
@@ -791,14 +808,25 @@ class GreedyAlgorithm:
         program in that country, and subsequent elements describe deviation from that. [If no deviations from the
         starting position are possible, then the list has a length of one.]
         """
-        return {
+        # - Get results at increments for all the eligible countries
+        states = {
             _c: self.get_results_at_increments(
                 country=self._database.data[_c],
                 minimum_cost=starting_cost[_c],
                 increments=budget_increment,
             )
-            for _c in self._database.countries
+            for _c in self.approach_b.tgf_eligible_countries
         }
+        # - Append one-element states for the excluded countries.
+        # A one-element state keeps an excluded country in every objective
+        # evaluation at its non-TGF funding level. (The greedy search can only
+        # move through states with more than one outcome, so this stays fixed
+        # for both the forward and backward searches.)
+        for country in self.approach_b.countries_not_to_fund:
+            states[country] = [
+                self._database.data[country].get_result_for_a_cost(starting_cost[country])
+            ]
+        return {country: states[country] for country in self._database.countries}
 
     @staticmethod
     def get_results_at_increments(
@@ -882,15 +910,16 @@ class GreedyAlgorithm:
 
         print("Running GreedyAlgorithm.run_forward...", end="")
 
+        # Keep each country in the returned allocation, even if no TGF can be spent.
+        tgf_allocation = dict.fromkeys(self._database.countries, 0.0)
+        if not tgf_budget or not self.approach_b.tgf_eligible_countries:
+            return tgf_allocation
         budget_increment = tgf_budget / n_steps
 
         # Generate initial states
         states = self.generate_initial_state(
             starting_cost=non_tgf_budget_by_country, budget_increment=budget_increment
         )
-
-        # Start by assuming that no country has any allocation of TGF funding
-        tgf_allocation = {_c: 0.0 for _c in self._database.countries}
 
         while tgf_budget > sum(tgf_allocation.values()):
             # Determine the country for which the objective function is most reduced for the next increment:
@@ -921,16 +950,25 @@ class GreedyAlgorithm:
 
         print("Running GreedyAlgorithm.run_backward...", end="")
 
-        # Start by assuming that TGF can cover entire unmet need:
-        tgf_allocation = {
+        # Start at full TGF coverage of the eligible countries' unmet need.
+        # An excluded country starts and stays at exactly zero TGF funding.
+        eligible_countries = self.approach_b.tgf_eligible_countries
+        tgf_allocation = dict.fromkeys(self._database.countries, 0.0)
+        if not tgf_budget or not eligible_countries:
+            return tgf_allocation  # If no budget or no eligible countries, every country gets zero TGF funding.
+        tgf_allocation.update({
             c: max(0.0, self._database.data[c].gp.cost - non_tgf_budget_by_country[c])
-            for c in self._database.countries
-        }
+            for c in eligible_countries
+        })
 
-        amount_to_remove_from_countries = (
-            self._database.portfolio_values_when_maximum_cost_in_all_countries.cost
-            - sum(non_tgf_budget_by_country.values())
-        ) - tgf_budget
+        if self.approach_b.countries_not_to_fund:
+            # Only eligible countries' TGF allocations can be reduced.
+            amount_to_remove_from_countries = sum(tgf_allocation.values()) - tgf_budget
+        else:
+            amount_to_remove_from_countries = (
+                self._database.portfolio_values_when_maximum_cost_in_all_countries.cost
+                - sum(non_tgf_budget_by_country.values())
+            ) - tgf_budget
 
         if not (amount_to_remove_from_countries > 0):
             warnings.warn(
@@ -947,18 +985,16 @@ class GreedyAlgorithm:
         )
 
         while sum(tgf_allocation.values()) > tgf_budget:
-            # Determine the country for which the objective function is most reduced for the next increment:
-            allocate_increment_to = (
+            # Determine the country for which the objective function is most reduced for the next decreement:
+            allocate_decrement_to = (
                 self.find_country_where_next_pop_leads_to_greatest_reduc_in_objfn(
                     states
                 )
             )
 
-            if allocate_increment_to:
-                tgf_allocation[
-                    allocate_increment_to
-                ] -= budget_decrement  # Record the allocation
-                states[allocate_increment_to].pop(0)  # Update the states accordingly
+            if allocate_decrement_to:
+                tgf_allocation[allocate_decrement_to] -= budget_decrement
+                states[allocate_decrement_to].pop(0)
             else:
                 # No country can absorb the next increment
                 break
@@ -973,15 +1009,26 @@ class Optimisers:
     def __init__(self, approach_b: ApproachB):
         self.approach_b = approach_b
 
+    def _tgf_allocation(self, x: Iterable[float]) -> dict[str, float]:
+        """Expand a solver vector into a full allocation, with zero TGF for any missing countries.
+        If called with no allocation, returns zeros for all countries.
+        The solver vector is implicitly indexed by 'self.approach_b.tgf_eligible_countries'."""
+        allocation = dict.fromkeys(self.approach_b.dataset.countries, 0.0)
+        allocation.update(zip(self.approach_b.tgf_eligible_countries, x))
+        return allocation
+
     def to_minimise(self, x: np.array) -> float:
         """Return evaluation of the objective function, given an array of the allocation to each country."""
 
         non_tgf_budget_by_country = self.approach_b.non_tgf_budgets
         database = self.approach_b.dataset
 
+        # The solver controls only eligible countries' TGF funding. Expand the
+        # vector before evaluation so excluded countries still contribute their
+        # non-TGF-funded health outcomes to the original portfolio objective.
         total_budget_by_country = {
-            _c: x[_i] + non_tgf_budget_by_country[_c]
-            for _i, _c in enumerate(database.countries)
+            country: tgf + non_tgf_budget_by_country[country]
+            for country, tgf in self._tgf_allocation(x).items()
         }
         results_given_budget = list(
             database.get_country_results_given_budgets(total_budget_by_country).values()
@@ -1013,6 +1060,11 @@ class Optimisers:
             end="",
         )
 
+        eligible_countries = self.approach_b.tgf_eligible_countries
+        # With no decision variables or budget, zero TGF is the only solution.
+        if not eligible_countries or not tgf_budget:
+            return self._tgf_allocation(())  # Returns zeros for all countries
+
         # Define the constraints and bounds:
         # 1) Represent the constraint that the total of the tgf allocations to each country cannot exceed tgf budget
         def to_minimise_with_constraint_as_penalty(x: np.array) -> float:
@@ -1026,19 +1078,17 @@ class Optimisers:
 
         # 2) Bounds on the allocation to each country to be non-zero and no more than its unmet funding
         #    (it's trimmed to 1e-5 dollar allocation to the country, even when fully funded to allow bounds to be
-        #     uniformly min < max.)
+        #     uniformly min < max.) Excluded countries are omitted from the
+        #     solver vector (...because dual annealing requires strictly distinct
+        #     lower and upper bounds) and their allocated TGF is exactly zero.
         unmet_funding = {
             c: max(1e-5, database.data[c].gp.cost - non_tgf_budget_by_country[c])
-            for c in database.countries
+            for c in eligible_countries
         }
-        bounds = [(0.0, unmet_funding[c]) for c in database.countries]
+        bounds = [(0.0, unmet_funding[c]) for c in eligible_countries]
 
         # 3) Find starting point
-        x0 = (
-            self.starting_point_from_approach_a()
-            if not start_from_random
-            else self.randomly_chosen_starting_point()
-        )
+        x0 = self._starting_point(list(unmet_funding.values()), start_from_random)
 
         # Run the algorithm
         sol = dual_annealing(
@@ -1054,7 +1104,8 @@ class Optimisers:
             and (sum(sol.x) <= (tgf_budget + 1e-5))
             and all([x >= 0 for x in sol.x])
         ):
-            return dict(zip(database.countries, sol.x))
+            return self._tgf_allocation(sol.x)  # Countries not specified in the solution (i.e. the non-eligible
+                                                # countries) will have zeros filled in.
 
     def use_local_minimiser(self, start_from_random: bool) -> dict[str, float]:
         """Using same approach as in `use_global_optimiser`, here we use a local minimiser: `minimize`.
@@ -1071,10 +1122,15 @@ class Optimisers:
             end="",
         )
 
+        eligible_countries = self.approach_b.tgf_eligible_countries
+        if not eligible_countries or not tgf_budget:
+            return self._tgf_allocation(())  # Returns zeros for all countries
+
         # Define the constraints and bounds:
-        # 1) Represent the constraint that the total of the tgf allocations to each country cannot exceed tgf budget
+        # 1) As in the global solver, optimise only the eligible coordinates,
+        #    drawing on the original portfolio-wide TGF budget.
         constraint = LinearConstraint(
-            np.ones(len(database.countries)), lb=0.0, ub=tgf_budget
+            np.ones(len(eligible_countries)), lb=0.0, ub=tgf_budget
         )
 
         # 2) Bounds on the allocation to each country to be non-zero and no more than its unmet funding
@@ -1082,16 +1138,12 @@ class Optimisers:
         #     uniformly min < max.)
         unmet_funding = {
             c: max(1e-5, database.data[c].gp.cost - non_tgf_budget_by_country[c])
-            for c in database.countries
+            for c in eligible_countries
         }
-        bounds = np.array([(0, unmet_funding[c]) for c in database.countries])
+        bounds = np.array([(0, unmet_funding[c]) for c in eligible_countries])
 
         # 3) Find reasonable starting point
-        x0 = (
-            self.starting_point_from_approach_a()
-            if not start_from_random
-            else self.randomly_chosen_starting_point()
-        )
+        x0 = self._starting_point(list(unmet_funding.values()), start_from_random)
 
         # Run the minimization algorithm
         sol = minimize(
@@ -1106,54 +1158,48 @@ class Optimisers:
         assert all([x >= 0 for x in sol.x])
 
         print("Done!")
-        return dict(zip(database.countries, sol.x))
+        return self._tgf_allocation(sol.x)  # Countries not specified in the solution (i.e. the non-eligible
+                                            # countries) will have zeros filled in.
 
-    def starting_point_from_approach_a(self) -> np.array:
-        """Return a starting point `np.array` for the optimization that is the allocation defined in Approach A"""
-        return np.array(list(self.approach_b.tgf_budgets.values()))
-
-    def randomly_chosen_starting_point(self) -> np.array:
-        """Suggest a randomly selected started point that complies with the constraint that the TGF allocation to a
-        country cannot be such that the total funding to the country exceeds the cost of its GP.
-        """
-
-        database = self.approach_b.dataset
-        non_tgf_budget_by_country = self.approach_b.non_tgf_budgets
-        unmet_funding = {
-            c: database.data[c].gp.cost - non_tgf_budget_by_country[c]
-            for c in database.countries
-        }
-        countries = np.array(database.countries)
-        tgf_budget = self.approach_b.tgf_budget
-
-        def is_valid(_x: np.array):
-            """Check if this is a valid solution for the TGF allocation."""
-            return np.isclose(sum(_x), tgf_budget) and all(
-                [0 <= _v <= _unmet for _v, _unmet in zip(_x, unmet_funding.values())]
+    def _starting_point(self, upper_bounds: list[float], start_from_random: bool) -> np.ndarray:
+        """Build a solver starting allocation in eligible-country order."""
+        capacity = np.asarray(upper_bounds, dtype=float)   # what can be absorbed by each country is its upper bound
+        if start_from_random:
+            start = capacity * np.random.random(len(capacity))
+        else:
+            start = np.array(
+                [
+                    self.approach_b.tgf_budgets.get(country, 0.0)  # (Approach 'A' allox used as starting point.)
+                    for country in self.approach_b.tgf_eligible_countries
+                ],
+                dtype=float,
             )
+            # If no countries are excluded and we're using non-random start, preserve the input 'Approach A' allocations...
+            if not self.approach_b.countries_not_to_fund:
+                return start
+            # ... otherwise, we have to do some readjustment to make sure that all TGF budget is shared among eligible countries (same as we have to do from the random start)
+            start = np.clip(start, 0.0, capacity)
 
-        final_allox = {_c: 0.0 for _c in countries}
-        while not is_valid(np.array(list(final_allox.values()))):
-            # Start by setting the allocation to a country to be some random fraction of its unmet need:
-            putative_allox = {
-                _c: unmet_funding[_c] * np.random.rand() for _c in countries
-            }
+        # Final adjustment to make sure that ALL the TGF money is shared among eligible countries:
+        target = self.approach_b.tgf_budget  # target is to put the total TGF budget among all eligible countries
 
-            # If the sum of these amounts to each country exceeds the TGF total funds, then remove some from countries
-            # (each country equally); Or, if the sum of these amounts to each country is less the TGF total funds, then
-            # add more to each country (each country equally).
-            re_allocate_to_each_country = (
-                tgf_budget - sum(putative_allox.values())
-            ) / len(countries)
-            final_allox = {
-                _c: putative_allox[_c] + re_allocate_to_each_country for _c in countries
-            }
+        # - If there is more TGF money than the total of unmet need across all eligible countries, then just set the starting point at those upper bounds.
+        if target >= capacity.sum():
+            return capacity
 
-            # Repeat this procedure until a valid solution is valid
+        # - Otherwise, scale up or down:
+        allocated = start.sum()   # total that has been allocated by the random allocation
 
-        assert is_valid(np.array(list(final_allox.values())))
+        if allocated > target:
+            # If the total allocated is too much, then Scale down (proportionately) each country's allocation
+            return start * (target / allocated)
+        if allocated < target:
+            # If not enough was allocated, then distribute the remainder in proportion to each country's spare capacity.
+            spare = capacity - start
+            return np.minimum(capacity, start + spare * ((target - allocated) / spare.sum()))
 
-        return np.array(list(final_allox.values()))
+        assert np.isclose(start.sum(), target), "Problem finding suitable starting values for the optimisation."
+        return start
 
 
 def add_list_of_results(list_of_results: list[ResultDatum]) -> ResultDatum:
