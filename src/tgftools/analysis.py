@@ -132,8 +132,8 @@ class Analysis:
         # Save arguments (nb, funding data are updated again later in __init__)
         self.database = database
         self.parameters = parameters
-        self.tgf_funding = tgf_funding
-        self.non_tgf_funding = non_tgf_funding
+        tgf_funding = tgf_funding
+        non_tgf_funding = non_tgf_funding
 
         # Save short-cuts to elements of the database.
         self.gp: Gp = database.gp
@@ -151,8 +151,8 @@ class Analysis:
         self.EXPECTED_GP_SCENARIO = self.parameters.get_gpscenario().index.to_list()
 
         # Filter funding assumptions for countries that are not modelled
-        self.tgf_funding = self.filter_funding_data_for_non_modelled_countries(self.tgf_funding)
-        self.non_tgf_funding = self.filter_funding_data_for_non_modelled_countries(self.non_tgf_funding)
+        self.tgf_funding = self.filter_funding_data_for_non_modelled_countries(tgf_funding)
+        self.non_tgf_funding = self.filter_funding_data_for_non_modelled_countries(non_tgf_funding)
 
         # If we should remove the dominated points, edit the model results accordingly:
         if self.parameters.get('REMOVE_DOMINATED_POINTS'):
@@ -272,7 +272,11 @@ class Analysis:
 
         # Return portfolio result, ensuring that only results for countries that are within this region are included.
         return PortfolioProjection(
-            tgf_funding_by_country={country: amt for country, amt in self.tgf_funding.df["value"].to_dict().items() if country in self.country_subset},
+            tgf_funding_by_country={
+                country: amt
+                for country, amt in tgf_funding_under_approach_b.items()
+                if country in self.country_subset
+            },
             non_tgf_funding_by_country={country: amt for country, amt in self.non_tgf_funding.df["value"].to_dict().items() if country in self.country_subset},
             country_results={country: country_projection for country, country_projection in country_results.items() if country in self.country_subset},
             portfolio_results=self._make_portfolio_results(
@@ -342,7 +346,10 @@ class Analysis:
 
     def _approach_b(self) -> ApproachB:
         """Returns the object `ApproachB` so that other features of it can be accessed conveniently."""
-        return ApproachB(**self.get_data_frames_for_approach_b())
+        return ApproachB(
+            **self.get_data_frames_for_approach_b(),
+            countries_not_to_fund=self.parameters.get("APPROACH_B_COUNTRIES_NOT_TO_FUND"),
+        )
 
     def get_data_frames_for_approach_b(
         self,
