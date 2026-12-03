@@ -962,14 +962,7 @@ class GreedyAlgorithm:
             for c in eligible_countries
         })
 
-        if self.approach_b.countries_not_to_fund:
-            # Only eligible countries' TGF allocations can be reduced.
-            amount_to_remove_from_countries = sum(tgf_allocation.values()) - tgf_budget
-        else:
-            amount_to_remove_from_countries = (
-                self._database.portfolio_values_when_maximum_cost_in_all_countries.cost
-                - sum(non_tgf_budget_by_country.values())
-            ) - tgf_budget
+        amount_to_remove_from_countries = sum(tgf_allocation.values()) - tgf_budget
 
         if not (amount_to_remove_from_countries > 0):
             warnings.warn(
