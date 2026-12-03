@@ -914,6 +914,7 @@ class GreedyAlgorithm:
         tgf_allocation = dict.fromkeys(self._database.countries, 0.0)
         if not tgf_budget or not self.approach_b.tgf_eligible_countries:
             return tgf_allocation
+
         budget_increment = tgf_budget / n_steps
 
         # Generate initial states
@@ -985,7 +986,7 @@ class GreedyAlgorithm:
         )
 
         while sum(tgf_allocation.values()) > tgf_budget:
-            # Determine the country for which the objective function is most reduced for the next decreement:
+            # Determine the country for which the objective function is most reduced for the next decrement:
             allocate_decrement_to = (
                 self.find_country_where_next_pop_leads_to_greatest_reduc_in_objfn(
                     states
@@ -993,8 +994,8 @@ class GreedyAlgorithm:
             )
 
             if allocate_decrement_to:
-                tgf_allocation[allocate_decrement_to] -= budget_decrement
-                states[allocate_decrement_to].pop(0)
+                tgf_allocation[allocate_decrement_to] -= budget_decrement  # Record decrement
+                states[allocate_decrement_to].pop(0)  # Update the states accordingly
             else:
                 # No country can absorb the next increment
                 break
