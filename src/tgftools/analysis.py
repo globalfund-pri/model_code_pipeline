@@ -718,7 +718,8 @@ class Analysis:
             # Aggregate by year:
             _res = dict()
             for year in range(first_year, last_year + 1):
-                _res[year] = all_dfs.loc[year].pipe(_compute_mean_and_ci)
+                # Preserve a DataFrame when just one country contributes this year.
+                _res[year] = all_dfs.loc[[year]].pipe(_compute_mean_and_ci)
 
             portfolio_results[indicator] = pd.DataFrame(_res).T
 
