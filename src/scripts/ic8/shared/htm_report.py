@@ -6,7 +6,7 @@ from openpyxl import Workbook
 from openpyxl.chart import Reference, LineChart
 
 from tgftools.analysis import PortfolioProjection
-from tgftools.filehandler import Parameters, RegionInformation
+from tgftools.filehandler import Parameters
 from tgftools.report import Report
 from tgftools.utils import get_root_path, matmul
 
@@ -61,6 +61,8 @@ class HTMReport(Report):
 
     def get_key_stats_hiv(self) -> Dict[str, float]:
         """Generate the incidence reduction between 2029 and 2023, per disease"""
+        if not self.hiv.IC.country_results:
+            return {}
 
         # Generate output relating cases
         hiv_cases_2023 = self.hiv.IC.portfolio_results["cases"].at[2023, "model_central"]
@@ -99,20 +101,9 @@ class HTMReport(Report):
         hiv_mortality_reduction_st = (hiv_mortality_2028 / hiv_mortality_2021 - 1) * 100
 
         # Generate incidence reduction amongst AGYW in high burden countries
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
         country_list = ['BWA', 'CMR', 'KEN', 'LSO', 'MOZ', 'MWI', 'NAM', 'SWZ', 'TZA', 'UGA', 'ZAF', 'ZMB', 'ZWE']
 
-        # Load the helper class for Regional Information
-        self.region_info = RegionInformation()
-
-        if country_subset_param == 'ALL':
-            country_list = country_list
-        else:
-            country_list = list(
-                set(
-                    self.region_info.get_countries_by_regional_flag(country_subset_param)
-                ).intersection(country_list)
-            )
+        country_list = [country for country in country_list if country in self.hiv.IC.country_results]
 
         list_of_dfs = list()  # list of mini dataframes for each indicator for each country
 
@@ -126,34 +117,35 @@ class HTMReport(Report):
                 df['country'] = country
                 list_of_dfs.append(df)
 
-        # build whole df
-        df = pd.concat(list_of_dfs, axis=0)
+        # A group can have no countries eligible for this statistic.
+        df = (pd.concat(list_of_dfs, axis=0) if list_of_dfs else
+              pd.DataFrame({"year": [], "indicator": [], "model_central": []}))
 
         # Now use this df to get agyw incidence in 2023 and 2029
         # First compute the required sums in 2023
         cases_sum_2023 = df[(df['year'] == 2023) &
-                            (df['indicator'].isin(['agywni']))]['model_central'].sum()
+                            (df['indicator'].isin(['agywni']))]['model_central'].sum(min_count=1)
 
         population_sum_2022 = df[(df['year'] == 2022) &
                                  (df['indicator'].isin(['agywpop']))][
-            'model_central'].sum()
+            'model_central'].sum(min_count=1)
 
         plhiv_sum_2022 = df[(df['year'] == 2022) &
-                            (df['indicator'].isin(['agywplhiv']))]['model_central'].sum()
+                            (df['indicator'].isin(['agywplhiv']))]['model_central'].sum(min_count=1)
 
         # Calculate incidence in 2023
         incidence_2023 = cases_sum_2023 / (population_sum_2022 - plhiv_sum_2022)
 
         # Then compute the required sums for 2029
         cases_sum_2029 = df[(df['year'] == 2029) &
-                            (df['indicator'].isin(['agywni']))]['model_central'].sum()
+                            (df['indicator'].isin(['agywni']))]['model_central'].sum(min_count=1)
 
         population_sum_2028 = df[(df['year'] == 2028) &
                                  (df['indicator'].isin(['agywpop']))][
-            'model_central'].sum()
+            'model_central'].sum(min_count=1)
 
         plhiv_sum_2028 = df[(df['year'] == 2028) &
-                            (df['indicator'].isin(['agywplhiv']))]['model_central'].sum()
+                            (df['indicator'].isin(['agywplhiv']))]['model_central'].sum(min_count=1)
 
         # Calculate incidence for 2029
         incidence_2029 = cases_sum_2029 / (population_sum_2028 - plhiv_sum_2028)
@@ -214,6 +206,8 @@ class HTMReport(Report):
 
     def get_key_stats_tb(self) -> Dict[str, float]:
         """ Get the key stats for tb.  """
+        if not self.tb.IC.country_results:
+            return {}
 
         # Generate output relating to cases
         tb_cases_2023 = self.tb.IC.portfolio_results["cases"].at[2023, "model_central"]
@@ -342,6 +336,8 @@ class HTMReport(Report):
 
     def get_key_stats_malaria(self) -> Dict[str, float]:
         """ Get the key stats for malaria.  """
+        if not self.malaria.IC.country_results:
+            return {}
 
         # Generate output relating to cases
         malaria_cases_2023 = self.malaria.IC.portfolio_results["cases"].at[2023, "model_central"]
@@ -385,22 +381,11 @@ class HTMReport(Report):
 
         # Get llin use in 2023 limited to SSA only
         # Need to filter by countries below
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
         country_list = ['AGO', 'BDI', 'BEN', 'BFA', 'CAF', 'CIV', 'CMR', 'COD', 'COG', 'COM', 'ERI', 'ETH', 'GHA',
                         'GIN', 'GMB', 'GNB', 'KEN', 'LBR', 'MDG', 'MLI', 'MOZ', 'MRT', 'MWI', 'NAM', 'NER', 'NGA',
                         'RWA', 'SDN', 'SEN', 'SLE', 'SOM', 'SSD', 'TCD', 'TGO', 'TZA', 'UGA', 'ZMB', 'ZWE']
 
-        # Load the helper class for Regional Information
-        self.region_info = RegionInformation()
-
-        if country_subset_param == 'ALL':
-            country_list = country_list
-        else:
-            country_list = list(
-                set(
-                    self.region_info.get_countries_by_regional_flag(country_subset_param)
-                ).intersection(country_list)
-            )
+        country_list = [country for country in country_list if country in self.malaria.IC.country_results]
 
         list_of_dfs = list()  # list of mini dataframes for each indicator for each country
 
@@ -414,17 +399,18 @@ class HTMReport(Report):
                 df['country'] = country
                 list_of_dfs.append(df)
 
-        # build whole df
-        df = pd.concat(list_of_dfs, axis=0)
+        # A group can have no countries eligible for this statistic.
+        df = (pd.concat(list_of_dfs, axis=0) if list_of_dfs else
+              pd.DataFrame({"year": [], "indicator": [], "model_central": []}))
 
         # Compute llinuse for 2023
-        llinuse_n_2023 = df[(df['year'] == 2023) & (df['indicator'] == 'llinsuse')]['model_central'].sum()
-        par_2023 = df[(df['year'] == 2023) & (df['indicator'] == 'par')]['model_central'].sum()
+        llinuse_n_2023 = df[(df['year'] == 2023) & (df['indicator'] == 'llinsuse')]['model_central'].sum(min_count=1)
+        par_2023 = df[(df['year'] == 2023) & (df['indicator'] == 'par')]['model_central'].sum(min_count=1)
         llinuse_2023 = llinuse_n_2023 / par_2023 * 100
 
         # Compute llinuse for 2029
-        llinuse_n_2029 = df[(df['year'] == 2029) & (df['indicator'] == 'llinsuse')]['model_central'].sum()
-        par_2029 = df[(df['year'] == 2029) & (df['indicator'] == 'par')]['model_central'].sum()
+        llinuse_n_2029 = df[(df['year'] == 2029) & (df['indicator'] == 'llinsuse')]['model_central'].sum(min_count=1)
+        par_2029 = df[(df['year'] == 2029) & (df['indicator'] == 'par')]['model_central'].sum(min_count=1)
         llinuse_2029 = llinuse_n_2029 / par_2029 * 100
 
         malaria_llins_2024_2029 = self.malaria.IC.portfolio_results["llins"].loc[
@@ -518,14 +504,14 @@ class HTMReport(Report):
         """Save a graph to the outputs directory"""
 
         # Get lives saved for HIV
-        hiv_deaths_2024_2029_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2024, 2029), "model_central"].sum()
+        hiv_deaths_2024_2029_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2024, 2029), "model_central"].sum(min_count=1)
         hiv_deaths_2024_2029_cf = self.hiv.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2024, 2029), "model_central"].sum()
+            slice(2024, 2029), "model_central"].sum(min_count=1)
         lives_saved_hiv_2024_2029 = hiv_deaths_2024_2029_cf - hiv_deaths_2024_2029_ic
 
-        hiv_deaths_2027_2029_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2027, 2029), "model_central"].sum()
+        hiv_deaths_2027_2029_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2027, 2029), "model_central"].sum(min_count=1)
         hiv_deaths_2027_2029_cf = self.hiv.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         lives_saved_hiv_2027_2029 = hiv_deaths_2027_2029_cf - hiv_deaths_2027_2029_ic
 
         # Get lives saved for TB
@@ -544,31 +530,31 @@ class HTMReport(Report):
             df['country'] = country
             list_of_dfs.append(df)
 
-        # build whole df
-        df = pd.concat(list_of_dfs, axis=0)
-        model_2022 = df[year].sum()
+        model_2022 = (
+            pd.concat(list_of_dfs, axis=0)[year].sum(min_count=1) if list_of_dfs else float("nan")
+        )
         ratio = partner_2022 / model_2022
         adj_tb_cf = (self.tb.IC.portfolio_results["deathsnotxhivneg"])*ratio
 
         tb_deaths_hivneg_2024_2029_ic = self.tb.IC.portfolio_results["deathshivneg"].loc[
-            slice(2024, 2029), "model_central"].sum()
-        tb_deaths_hivneg_2024_2029_cf = adj_tb_cf.loc[slice(2024, 2029), "model_central"].sum()
+            slice(2024, 2029), "model_central"].sum(min_count=1)
+        tb_deaths_hivneg_2024_2029_cf = adj_tb_cf.loc[slice(2024, 2029), "model_central"].sum(min_count=1)
         lives_saved_tb_hivneg_2024_2029 = tb_deaths_hivneg_2024_2029_cf - tb_deaths_hivneg_2024_2029_ic
 
         tb_deaths_hivneg_2027_2029_ic = self.tb.IC.portfolio_results["deathshivneg"].loc[
-            slice(2027, 2029), "model_central"].sum()
-        tb_deaths_hivneg_2027_2029_cf = adj_tb_cf.loc[slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
+        tb_deaths_hivneg_2027_2029_cf = adj_tb_cf.loc[slice(2027, 2029), "model_central"].sum(min_count=1)
         lives_saved_tb_hivneg_2027_2029 = tb_deaths_hivneg_2027_2029_cf - tb_deaths_hivneg_2027_2029_ic
 
         # Get lives saved for malaria
         malaria_deaths_2024_2029_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2024, 2029), "model_central"].sum()
-        malaria_deaths_2024_2029_cf = self.malaria.CF_LivesSaved_Malaria.loc[2024:2029].sum()
+            slice(2024, 2029), "model_central"].sum(min_count=1)
+        malaria_deaths_2024_2029_cf = self.malaria.CF_LivesSaved_Malaria.loc[2024:2029].sum(min_count=1)
         lives_saved_malaria_2024_2029 = malaria_deaths_2024_2029_cf - malaria_deaths_2024_2029_ic
 
         malaria_deaths_2027_2029_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
-        malaria_deaths_2027_2029_cf = self.malaria.CF_LivesSaved_Malaria.loc[2027:2029].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
+        malaria_deaths_2027_2029_cf = self.malaria.CF_LivesSaved_Malaria.loc[2027:2029].sum(min_count=1)
         lives_saved_malaria_2027_2029 = malaria_deaths_2027_2029_cf - malaria_deaths_2027_2029_ic
 
         # Get lives saved 2027 to 2029 as one stat
@@ -588,21 +574,21 @@ class HTMReport(Report):
         """ Generate infections averted """
 
         # Get infections averted for HIV
-        hiv_cases_2027_2029_ic = self.hiv.IC.portfolio_results["cases"].loc[slice(2027, 2029), "model_central"].sum()
+        hiv_cases_2027_2029_ic = self.hiv.IC.portfolio_results["cases"].loc[slice(2027, 2029), "model_central"].sum(min_count=1)
         hiv_cases_2027_2029_cf = self.hiv.CF_InfAve.portfolio_results["cases"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         infections_averted_2027_2029_hiv = hiv_cases_2027_2029_cf - hiv_cases_2027_2029_ic
 
         # Get infections averted for TB
-        tb_cases_2027_2029_ic = self.tb.IC.portfolio_results["cases"].loc[slice(2027, 2029), "model_central"].sum()
+        tb_cases_2027_2029_ic = self.tb.IC.portfolio_results["cases"].loc[slice(2027, 2029), "model_central"].sum(min_count=1)
         tb_cases_2027_2029_cf = self.tb.CF_InfAve.portfolio_results["cases"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         infections_averted_2027_2029_tb = tb_cases_2027_2029_cf - tb_cases_2027_2029_ic
 
         # Get infections averted for malaria
         malaria_cases_2027_2029_ic = self.malaria.IC.portfolio_results["cases"].loc[
-            slice(2027, 2029), "model_central"].sum()
-        malaria_cases_2027_2029_cf = self.malaria.CF_InfectionsAverted_Malaria.loc[2027:2029].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
+        malaria_cases_2027_2029_cf = self.malaria.CF_InfectionsAverted_Malaria.loc[2027:2029].sum(min_count=1)
         infections_averted_2027_2029_malaria = malaria_cases_2027_2029_cf - malaria_cases_2027_2029_ic
 
         # Get infections averted across diseases
@@ -838,11 +824,11 @@ class HTMReport(Report):
 
         # Get sum of deaths from IC for 2027 to 2029
         hiv_deaths_2027_2029_ic = self.hiv.IC.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         tb_deaths_2027_2029_ic = self.tb.IC.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         malaria_deaths_2027_2029_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
 
         # Generate mortality reduction from 2023 to 2029 for hiv
         hiv_mortality_2023 = self.hiv.IC.portfolio_results["deaths"].at[2023, "model_central"] / \
@@ -894,11 +880,11 @@ class HTMReport(Report):
 
         # Get deaths averted from CFs for 2027 to 2029
         hiv_deaths_2027_2029_cf = self.hiv.CF_InfAve.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         tb_deaths_2027_2029_cf = self.tb.CF_InfAve.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
         malaria_deaths_2027_2029_cf = self.malaria.CF_InfAve.portfolio_results["deaths"].loc[
-            slice(2027, 2029), "model_central"].sum()
+            slice(2027, 2029), "model_central"].sum(min_count=1)
 
         # Compute deaths averted
         hiv_deaths_averted_2027_2029 = hiv_deaths_2027_2029_cf - hiv_deaths_2027_2029_ic

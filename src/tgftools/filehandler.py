@@ -1,4 +1,5 @@
 import tomllib
+from copy import copy
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -309,7 +310,7 @@ class RegionInformation:
             raise ValueError(f"Column '{regional_flag}' does not exist in the dataset.")
 
         else:
-            mask_within_region = self.region[regional_flag].astype(bool)
+            mask_within_region = self.region[regional_flag].fillna(0).astype(bool)
             return sorted(self.region.loc[mask_within_region].index.tolist())
 
 class Indicators:
@@ -358,6 +359,8 @@ class Scenarios:
 class Parameters:
     """FileHandler that holds parameters for the analysis."""
 
+    COUNTRY_SUBSETS_KEY = "REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS"
+
     def __init__(self, path: Path):
         # Load the parameters file using tomllib library
         with open(path, 'rb') as f:
@@ -375,6 +378,18 @@ class Parameters:
     def get(self, what) -> Any:
         """Pass through to `get` of the internally stored dict."""
         return self.int_store.get(what)
+
+    @property
+    def country_subset(self) -> str:
+        """The group for one analysis. A list configures exports, whose default view is ALL."""
+        configured = self.get(self.COUNTRY_SUBSETS_KEY)
+        return getattr(self, "_country_subset", configured if isinstance(configured, str) else "ALL")
+
+    def for_country_subset(self, country_subset: str) -> "Parameters":
+        """Select a report group without changing the workbook's recorded TOML settings."""
+        scoped = copy(self)
+        scoped._country_subset = country_subset
+        return scoped
 
     def get_scenarios(self) -> pd.Series:
         """Helper function to return pd.Series of all the defined scenarios (index is the name of the scenario)."""
