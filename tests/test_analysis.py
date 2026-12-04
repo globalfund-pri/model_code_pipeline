@@ -82,6 +82,9 @@ def test_dump_to_excel(analysis, tmp_path):
     # open_file(tmp_file)
 
 
+
+# -- Test suite for the country subsetting features of the Analysis class --
+
 @pytest.fixture
 def analysis_for_group(database, tmp_path):
     """Build an analysis from a test TOML file with the requested grouping."""
