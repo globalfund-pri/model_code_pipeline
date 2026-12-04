@@ -182,9 +182,36 @@ class Analysis:
         # Store country subsets we are interested in for outputs
         self.country_subset = self.get_country_subset()
 
+    def for_country_subset(self, country_subset: str) -> "Analysis":
+        """Create a reporting view that shares the full analysis inputs and emulators."""
+        scoped = copy(self)
+        scoped.parameters = self.parameters.for_country_subset(country_subset)
+        scoped.country_subset = scoped.get_country_subset()
+        return scoped
+
+    def regroup_projection(
+            self, full_projection: PortfolioProjection, counterfactual: Optional[str] = None
+    ) -> PortfolioProjection:
+        """Aggregate the selected countries from a projection already made for the full portfolio."""
+        def select_countries(values):
+            if values is None:  # Approach C has no split between funding sources.
+                return None
+            return {country: value for country, value in values.items() if country in self.country_subset}
+
+        return PortfolioProjection(
+            tgf_funding_by_country=select_countries(full_projection.tgf_funding_by_country),
+            non_tgf_funding_by_country=select_countries(full_projection.non_tgf_funding_by_country),
+            country_results=select_countries(full_projection.country_results),
+            portfolio_results=self._make_portfolio_results(
+                country_results=full_projection.country_results,
+                adjust_for_unmodelled_innovation=self.innovation_on and counterfactual is None,
+                name=counterfactual or "none",
+            ),
+        )
+
     def get_country_subset(self) -> List[str]:
         """Returns the list of ISO3 country codes corresponding to the subset of countries we are interested in for outputs"""
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset_param = self.parameters.country_subset
         whole_portfolio_countries = self.parameters.get_portfolio_countries_for(self.disease_name)
 
         if country_subset_param == 'ALL':
@@ -309,16 +336,24 @@ class Analysis:
         assert name in self.database.model_results.df.index.get_level_values('scenario_descriptor'),\
             f"Counterfactual {name} not found in model results."
 
-        # Create dict of country_results corresponding to the counterfactual scenario
-        country_results = dict()
-        for country in self.countries:
+        # Slice the scenario once so each country and indicator lookup works
+        # within the counterfactual rather than scanning the full model results.
+        scenario = self.database.model_results.df.xs(name, level="scenario_descriptor")
+        country_indicators = scenario.groupby(level=["country", "indicator"], sort=False)
+        indicators = self.database.model_results.indicators
+        column_names = {"central": "model_central", "low": "model_low", "high": "model_high"}
 
+        country_results = dict()
+        countries = self.countries
+        if self.parameters.country_subset != "ALL":
+            regional_countries = set(self.region_info.get_countries_by_regional_flag(self.parameters.country_subset))
+            countries = [country for country in countries if country in regional_countries] or countries
+        for country in countries:
             model_projection = {
-                indicator:
-                    self.database.model_results.df.loc[(name, slice(None), country, slice(None), indicator)]
-                    .droplevel(axis=0, level='funding_fraction')
-                    .rename(columns={'central': 'model_central', 'low': 'model_low', 'high': 'model_high'})
-                for indicator in self.database.model_results.indicators
+                indicator: country_indicators.get_group((country, indicator))
+                .droplevel(["funding_fraction", "country", "indicator"])
+                .rename(columns=column_names)
+                for indicator in indicators
             }
 
             country_results[country] = CountryProjection(
@@ -503,7 +538,11 @@ class Analysis:
                 self._adj_for_innovations(
                     actual_without_innovation=actual_without_innovation,
                     full_funding_without_innovation=full_funding_without_innovation,
-                    gp=self.gp,
+                    gp=(
+                        self.gp.df["central"].unstack()
+                        if self.parameters.country_subset == "ALL"
+                        else self.get_gp()
+                    ),
                 )
             )
 
@@ -527,7 +566,7 @@ class Analysis:
         indicator_list = indicator_list['name'].tolist()
 
         # Define which countries to sum up. This is the place where we would filter for regions if the run requests this
-        country_subset_param = p.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset_param = p.country_subset
         if country_subset_param == 'ALL':
             country_subset = slice(None)
         else:
@@ -550,8 +589,12 @@ class Analysis:
             if indicator not in indicator_list:
                 adj_results_portfolio[indicator] = df
             else:
-                # do scaling:
-                adj_results_portfolio[indicator] = df * (df_partner[indicator] / df.at[first_year, 'model_central'])
+                model_baseline = df.at[first_year, 'model_central']
+                if country_subset_param != "ALL" and (model_baseline == 0 or indicator not in df_partner):
+                    # A subset without a usable baseline cannot be scaled to partner data.
+                    adj_results_portfolio[indicator] = df * float("nan")
+                else:
+                    adj_results_portfolio[indicator] = df * (df_partner[indicator] / model_baseline)
 
         return adj_results_portfolio
 
@@ -559,7 +602,7 @@ class Analysis:
             self,
             actual_without_innovation: Dict[str, CountryProjection],
             full_funding_without_innovation: Dict[str, CountryProjection],
-            gp: Gp,
+            gp: pd.DataFrame,
     ) -> Dict[str, pd.DataFrame]:
         """ This will make the necessary adjustments for innovations assumed to come in within the partner GP. """
 
@@ -588,9 +631,7 @@ class Analysis:
 
                 # Work out correction needed for non-modelled innovations:
                 full_funding = full_funding_without_innovation.portfolio_results[indicator]
-                _gp_df = gp.df.reset_index()
-                _gp = _gp_df.loc[(_gp_df.indicator == indicator), ['year', 'central']].set_index('year')['central']
-                _gp = _gp[_gp.index >= expected_first_year]  # Ensure all dfs have same length
+                _gp = gp.loc[expected_first_year:, indicator]
                 step_one = (df / full_funding).mul(_gp, axis=0)
                 step_two = df - (df - step_one).mul(sigmoid_scaling, axis=0)
 
@@ -656,7 +697,7 @@ class Analysis:
         types_lookup = self.indicators['type'].to_dict()
 
         # Define which countries to sum up. This is the place where we would filter for regions if the run requests this
-        country_subset = p.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset = p.country_subset
         if country_subset == 'ALL':
             countries = country_results.keys()
         else:
@@ -718,7 +759,8 @@ class Analysis:
             # Aggregate by year:
             _res = dict()
             for year in range(first_year, last_year + 1):
-                _res[year] = all_dfs.loc[year].pipe(_compute_mean_and_ci)
+                # Keep a DataFrame even when only one country contributes.
+                _res[year] = all_dfs.loc[[year]].pipe(_compute_mean_and_ci)
 
             portfolio_results[indicator] = pd.DataFrame(_res).T
 
@@ -738,7 +780,7 @@ class Analysis:
         expected_last_year = self.parameters.get("START_YEAR") + 1
 
         # Define which countries to sum up. This is the place where we would filter for regions if the run requests this
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset_param = self.parameters.country_subset
         if country_subset_param == 'ALL':
             partner_data = self.database.partner_data.df.loc[
                 (self.scenario_descriptor, slice(None), range(expected_first_year, expected_last_year),
@@ -760,7 +802,7 @@ class Analysis:
 
         if self.disease_name != 'HIV':
             # Define which countries to sum up.
-            country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+            country_subset_param = self.parameters.country_subset
             if country_subset_param == 'ALL':
                 gp_data = self.database.gp.df['central'].unstack()
             elif self.disease_name =="TB":
@@ -788,7 +830,7 @@ class Analysis:
             return pd.DataFrame()
 
         # Define which countries to sum up. This is the
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset_param = self.parameters.country_subset
         if country_subset_param == 'ALL':
            country_list = slice(None)
         else:
@@ -846,7 +888,7 @@ class Analysis:
 
         # Get partner mortality data
         # Define which countries to sum up.
-        country_subset_param = self.parameters.get('REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS')
+        country_subset_param = self.parameters.country_subset
         if country_subset_param == 'ALL':
             country_list = slice(None)
         else:

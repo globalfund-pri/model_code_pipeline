@@ -3,15 +3,15 @@ This script is the one to run if you want to run the full analysis for all three
 report containing the graphs and key stats. Please read the below carefully before running this script.
 """
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import pandas as pd
 
 from scripts.ic8.hiv.hiv_analysis import get_hiv_analysis
 from scripts.ic8.malaria.malaria_analysis import get_malaria_analysis
 from scripts.ic8.tb.tb_analysis import get_tb_analysis
-from tgftools.analysis import Analysis
-from tgftools.filehandler import Parameters
+from tgftools.analysis import Analysis, PortfolioProjection
+from tgftools.filehandler import Parameters, RegionInformation
 from tgftools.report import Report
 from scripts.ic8.shared.htm_report import HTMReport, SetOfPortfolioProjections
 from tgftools.utils import get_root_path, save_var, load_var, open_file
@@ -59,13 +59,23 @@ The final report containing the key stats and key graphs are saved under the nam
 """
 
 
-def get_set_of_portfolio_projections(analysis: Analysis) -> SetOfPortfolioProjections:
-    """Returns set of portfolio projections, including the decided configuration for the Investment Case and
-    Counterfactual projections,"""
+def get_set_of_portfolio_projections(
+        analysis: Analysis, full: Optional[SetOfPortfolioProjections] = None
+) -> SetOfPortfolioProjections:
+    """Build the report projections, reaggregating existing country results for a subgroup."""
+    if full is None:
+        ic = analysis.portfolio_projection()
+        constant_coverage = analysis.portfolio_projection_counterfactual("CC_2022")
+        null = analysis.portfolio_projection_counterfactual("NULL_2022")
+    else:
+        ic = analysis.regroup_projection(full.IC)
+        constant_coverage = analysis.regroup_projection(full.CF_InfAve, counterfactual="CC_2022")
+        null = analysis.regroup_projection(full.CF_LivesSaved, counterfactual="NULL_2022")
+
     return SetOfPortfolioProjections(
-        IC=analysis.portfolio_projection(),
-        CF_InfAve=analysis.portfolio_projection_counterfactual('CC_2022'),
-        CF_LivesSaved=analysis.portfolio_projection_counterfactual('NULL_2022'),
+        IC=ic,
+        CF_InfAve=constant_coverage,
+        CF_LivesSaved=null,
         CF_LivesSaved_Malaria=analysis.get_counterfactual_lives_saved_malaria(),
         CF_InfectionsAverted_Malaria=analysis.get_counterfactual_infections_averted_malaria(),
         PARTNER=analysis.get_partner(),
@@ -85,37 +95,114 @@ def get_set_of_portfolio_projections(analysis: Analysis) -> SetOfPortfolioProjec
 
 
 def get_report() -> Report:
-
+    """Build the all-country report for callers that only need the main workbook."""
     project_root = get_root_path()
-
     parameters = Parameters(project_root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml")
-    run_analysis = parameters.get('RUN_ANALYSIS')
+    return next(_get_reports(project_root, parameters, ["ALL"]))[1]
 
-    if run_analysis:
-        # Run the analyses and save to .pkl files
-        hiv_projections = get_set_of_portfolio_projections(get_hiv_analysis())
-        save_var(hiv_projections, project_root / "sessions" / "hiv_analysis_ic8.pkl")
 
-        tb_projections = get_set_of_portfolio_projections(get_tb_analysis())
-        save_var(tb_projections, project_root / "sessions" / "tb_analysis_ic8.pkl")
+def _get_subset_projections(analysis: Analysis, full: SetOfPortfolioProjections) -> SetOfPortfolioProjections:
+    """Keep the workbook structure when the group has no modelled countries for a disease."""
+    group = analysis.parameters.country_subset
+    if any(country in full.IC.country_results for country in analysis.country_subset):
+        grouped = get_set_of_portfolio_projections(analysis, full=full)
+        return grouped._replace(
+            PARTNER=grouped.PARTNER.reindex_like(full.PARTNER),
+            Info={**grouped.Info, "Country subset": group},
+        )
 
-        malaria_projections = get_set_of_portfolio_projections(get_malaria_analysis())
-        save_var(malaria_projections, project_root / "sessions" / "malaria_analysis_ic8.pkl")
+    missing = float("nan")
 
-    else:
-        # Load the results of the analyses stored
-        hiv_projections = load_var(project_root / "sessions" / "hiv_analysis_ic8.pkl")
-        tb_projections = load_var(project_root / "sessions" / "tb_analysis_ic8.pkl")
-        malaria_projections = load_var(project_root / "sessions" / "malaria_analysis_ic8.pkl")
+    def blank_projection(projection: PortfolioProjection) -> PortfolioProjection:
+        return PortfolioProjection({}, {}, {}, {
+            indicator: series * missing for indicator, series in projection.portfolio_results.items()
+        })
 
-    report = HTMReport(
-        hiv=hiv_projections,
-        tb=tb_projections,
-        malaria=malaria_projections,
-        parameters=Parameters(project_root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml")
+    return SetOfPortfolioProjections(
+        IC=blank_projection(full.IC),
+        CF_InfAve=blank_projection(full.CF_InfAve),
+        CF_LivesSaved=blank_projection(full.CF_LivesSaved),
+        CF_LivesSaved_Malaria=full.CF_LivesSaved_Malaria * missing,
+        CF_InfectionsAverted_Malaria=full.CF_InfectionsAverted_Malaria * missing,
+        PARTNER=analysis.get_partner().reindex_like(full.PARTNER),
+        CF_forgraphs=full.CF_forgraphs * missing,
+        Info={
+            **full.Info,
+            "Country subset": group,
+            "Projection coverage": "No modelled countries for this disease in the group",
+        },
     )
 
-    return report
+
+def _get_reports(
+        project_root: Path, parameters: Parameters, groups: list[str]
+) -> Iterator[tuple[str, HTMReport]]:
+    """Build the ALL report first and reuse its country projections in the group reports."""
+    run_analysis = parameters.get("RUN_ANALYSIS")
+    diseases = ("hiv", "tb", "malaria")
+    if run_analysis:
+        analyses = {
+            "hiv": get_hiv_analysis().for_country_subset("ALL"),
+            "tb": get_tb_analysis().for_country_subset("ALL"),
+            "malaria": get_malaria_analysis().for_country_subset("ALL"),
+        }
+        full_projections = {
+            disease: get_set_of_portfolio_projections(analysis)
+            for disease, analysis in analyses.items()
+        }
+
+    for group in groups:
+        suffix = "" if group == "ALL" else f"_subset_{group}"
+        projections = {}
+        for disease in diseases:
+            full_cache = project_root / "sessions" / f"{disease}_analysis_ic8.pkl"
+            cache = full_cache.with_stem(f"{full_cache.stem}{suffix}")
+            if run_analysis:
+                full = full_projections[disease]
+                if group == "ALL":
+                    projections[disease] = full
+                else:
+                    scoped = analyses[disease].for_country_subset(group)
+                    projections[disease] = _get_subset_projections(scoped, full)
+                save_var(projections[disease], cache)
+            else:
+                if not cache.is_file():
+                    raise FileNotFoundError(f"Missing cached projections at {cache}. Run with RUN_ANALYSIS = true.")
+                if cache.stat().st_mtime_ns < full_cache.stat().st_mtime_ns:
+                    raise ValueError(f"Cached projections at {cache} predate the full run. Set RUN_ANALYSIS = true.")
+                projections[disease] = load_var(cache)
+
+        yield group, HTMReport(**projections, parameters=parameters.for_country_subset(group))
+
+
+def write_report_workbooks(filename: Path) -> None:
+    """Export the full report and one workbook per configured country flag.
+
+    Use a TOML list of case-sensitive flag names from region_information.csv.
+    Add or remove names to control the _subset_<flag> exports. Use [] for only
+    the full report. Set RUN_ANALYSIS = true after changing the list or membership
+    flags to rebuild the cached projections.
+    """
+    project_root = get_root_path()
+    parameters = Parameters(project_root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml")
+    configured = parameters.get(Parameters.COUNTRY_SUBSETS_KEY)
+    if isinstance(configured, str):
+        configured = [configured]  # Accept an existing single-group configuration.
+    if not isinstance(configured, list) or any(not isinstance(group, str) for group in configured):
+        raise ValueError(f"{Parameters.COUNTRY_SUBSETS_KEY} must be a list of country flag names.")
+
+    groups = list(dict.fromkeys(["ALL", *configured]))
+    region_info = RegionInformation()
+    for group in groups[1:]:
+        if "/" in group or "\\" in group:
+            raise ValueError(f"Country flag {group!r} cannot be used in a workbook filename.")
+        region_info.get_countries_by_regional_flag(group)
+        if not region_info.region[group].dropna().isin([0, 1]).all():
+            raise ValueError(f"Country flag {group!r} must use 0, 1 or blank in region_information.csv.")
+
+    for group, report in _get_reports(project_root, parameters, groups):
+        destination = filename if group == "ALL" else filename.with_stem(f"{filename.stem}_subset_{group}")
+        report.report(destination)
 
 
 def dump_projection_to_file(proj, filename):
@@ -185,8 +272,8 @@ if __name__ == "__main__":
     outputpath = get_root_path() / 'outputs'
 
     # Generate report
-    r = get_report()
-    r.report(filename := get_root_path() / 'outputs' / 'final_report_ic8.xlsx')
+    filename = outputpath / 'final_report_ic8.xlsx'
+    write_report_workbooks(filename)
     open_file(filename)
 
     # This will dump the data to csv for Nick and Stephen
