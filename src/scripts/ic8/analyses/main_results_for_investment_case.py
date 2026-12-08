@@ -13,6 +13,7 @@ from scripts.ic8.tb.tb_analysis import get_tb_analysis
 from tgftools.analysis import Analysis
 from tgftools.filehandler import Parameters
 from tgftools.report import Report
+from tgftools.report_workbooks import WorkbookReportRun, build_portfolio_projections
 from scripts.ic8.shared.htm_report import HTMReport, SetOfPortfolioProjections
 from tgftools.utils import get_root_path, save_var, load_var, open_file
 
@@ -59,63 +60,34 @@ The final report containing the key stats and key graphs are saved under the nam
 """
 
 
-def get_set_of_portfolio_projections(analysis: Analysis) -> SetOfPortfolioProjections:
-    """Returns set of portfolio projections, including the decided configuration for the Investment Case and
-    Counterfactual projections,"""
-    return SetOfPortfolioProjections(
-        IC=analysis.portfolio_projection(),
-        CF_InfAve=analysis.portfolio_projection_counterfactual('CC_2022'),
-        CF_LivesSaved=analysis.portfolio_projection_counterfactual('NULL_2022'),
-        CF_LivesSaved_Malaria=analysis.get_counterfactual_lives_saved_malaria(),
-        CF_InfectionsAverted_Malaria=analysis.get_counterfactual_infections_averted_malaria(),
-        PARTNER=analysis.get_partner(),
-        CF_forgraphs=analysis.get_gp(),
-        Info={
-            "Years of funding: ": str(analysis.years_for_funding),
-            "Main scenario name: ": analysis.scenario_descriptor,
-            "Adjustment for innovation was applied:": analysis.innovation_on,
-            "Did we handle out of bounds costs: ": analysis.handle_out_of_bounds_costs,
-            "Files used for PF data: ": str(analysis.database.pf_input_data.path),
-            "Files used for partner data: ": str(analysis.database.partner_data.path),
-            "Files used for model output: ": str(analysis.database.model_results.path),
-            "Assumptions for non-GF funding: ": str(analysis.non_tgf_funding.path),
-            "Assumptions for TGF funding: ": str(analysis.tgf_funding.path),
-        }
+def get_set_of_portfolio_projections(
+        analysis: Analysis, full: SetOfPortfolioProjections | None = None
+) -> SetOfPortfolioProjections:
+    """Build IC8 projections with its scenario definitions."""
+    return build_portfolio_projections(analysis, "CC_2022", "NULL_2022", full=full)
+
+
+def _report_run(root: Path, parameters: Parameters) -> WorkbookReportRun:
+    analyses = {"hiv": get_hiv_analysis, "tb": get_tb_analysis, "malaria": get_malaria_analysis}
+    return WorkbookReportRun(
+        parameters=parameters,
+        analyses=analyses,
+        caches={disease: root / "sessions" / f"{disease}_analysis_ic8.pkl" for disease in analyses},
+        build_projections=get_set_of_portfolio_projections,
+        report_factory=HTMReport,
     )
 
 
 def get_report() -> Report:
+    """Build the full-portfolio report."""
+    root = get_root_path()
+    return _report_run(root, Parameters(root / "src/scripts/ic8/shared/parameters.toml")).main_report()
 
-    project_root = get_root_path()
 
-    parameters = Parameters(project_root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml")
-    run_analysis = parameters.get('RUN_ANALYSIS')
-
-    if run_analysis:
-        # Run the analyses and save to .pkl files
-        hiv_projections = get_set_of_portfolio_projections(get_hiv_analysis())
-        save_var(hiv_projections, project_root / "sessions" / "hiv_analysis_ic8.pkl")
-
-        tb_projections = get_set_of_portfolio_projections(get_tb_analysis())
-        save_var(tb_projections, project_root / "sessions" / "tb_analysis_ic8.pkl")
-
-        malaria_projections = get_set_of_portfolio_projections(get_malaria_analysis())
-        save_var(malaria_projections, project_root / "sessions" / "malaria_analysis_ic8.pkl")
-
-    else:
-        # Load the results of the analyses stored
-        hiv_projections = load_var(project_root / "sessions" / "hiv_analysis_ic8.pkl")
-        tb_projections = load_var(project_root / "sessions" / "tb_analysis_ic8.pkl")
-        malaria_projections = load_var(project_root / "sessions" / "malaria_analysis_ic8.pkl")
-
-    report = HTMReport(
-        hiv=hiv_projections,
-        tb=tb_projections,
-        malaria=malaria_projections,
-        parameters=Parameters(project_root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml")
-    )
-
-    return report
+def write_report_workbooks(filename: Path) -> None:
+    """Write the main workbook and any groups selected in IC8's parameters."""
+    root = get_root_path()
+    _report_run(root, Parameters(root / "src/scripts/ic8/shared/parameters.toml")).write_workbooks(filename)
 
 
 def dump_projection_to_file(proj, filename):
@@ -185,8 +157,8 @@ if __name__ == "__main__":
     outputpath = get_root_path() / 'outputs'
 
     # Generate report
-    r = get_report()
-    r.report(filename := get_root_path() / 'outputs' / 'final_report_ic8.xlsx')
+    filename = outputpath / 'final_report_ic8.xlsx'
+    write_report_workbooks(filename)
     open_file(filename)
 
     # This will dump the data to csv for Nick and Stephen

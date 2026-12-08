@@ -26,7 +26,11 @@ INNOVATION_ON = false
 FORCE_MONOTONIC_DECREASING = true  # Whether the results for each country should be over-written such that cases and deaths are strictly decreasing with increasing funding.
 METHOD_FOR_ALLOCATION_IN_IC = 'b'  #  Whether approach 'a' or 'b' is used for the allocation in the IC.
 APPROACH_B_METHODS = ['ga_backwards', 'ga_forwards']  # Methods for optimisation, see ApproachB class for others
-REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS = "ALL"        # COULD BE: "ALL", "ASIA", "MENA", "SSA", etc.
+# Extra workbooks use final_report_ic8_subset_<flag>.xlsx. The full report is always exported.
+# Add or remove case-sensitive column names from resources/countries/region_information.csv.
+# A 1 includes the country in the group. A 0 or blank excludes it.
+# Use [] for only the full report. Set RUN_ANALYSIS = true after editing the list or flag membership.
+REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS = []
 
 # --------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------

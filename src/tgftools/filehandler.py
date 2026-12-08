@@ -1,4 +1,5 @@
 import tomllib
+from copy import copy
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -309,7 +310,7 @@ class RegionInformation:
             raise ValueError(f"Column '{regional_flag}' does not exist in the dataset.")
 
         else:
-            mask_within_region = self.region[regional_flag].astype(bool)
+            mask_within_region = self.region[regional_flag].fillna(0).astype(bool)
             return sorted(self.region.loc[mask_within_region].index.tolist())
 
 class Indicators:
@@ -358,6 +359,8 @@ class Scenarios:
 class Parameters:
     """FileHandler that holds parameters for the analysis."""
 
+    COUNTRY_SUBSETS_KEY = "REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS"
+
     def __init__(self, path: Path):
         # Load the parameters file using tomllib library
         with open(path, 'rb') as f:
@@ -375,6 +378,18 @@ class Parameters:
     def get(self, what) -> Any:
         """Pass through to `get` of the internally stored dict."""
         return self.int_store.get(what)
+
+    @property
+    def country_subset(self) -> str:
+        """The group for one analysis. A list configures exports, whose default view is ALL."""
+        configured = self.get(self.COUNTRY_SUBSETS_KEY)
+        return getattr(self, "_country_subset", configured if isinstance(configured, str) else "ALL")
+
+    def for_country_subset(self, country_subset: str) -> "Parameters":
+        """Select a report group without changing the workbook's recorded TOML settings."""
+        scoped = copy(self)
+        scoped._country_subset = country_subset
+        return scoped
 
     def get_scenarios(self) -> pd.Series:
         """Helper function to return pd.Series of all the defined scenarios (index is the name of the scenario)."""
@@ -496,6 +511,11 @@ class Gp:
         parameters: Optional[Parameters] = None,
         **kwargs,
     ):
+        # Keep the GP inputs as they were before Analysis filters the model frontier.
+        self._fixed_gp = fixed_gp
+        self._model_results = copy(model_results)
+        self._partner_data = partner_data
+        self._build_options = kwargs
         self.df: pd.DataFrame = self._build_df(
             fixed_gp=fixed_gp,
             model_results=model_results,
@@ -504,6 +524,32 @@ class Gp:
             **kwargs,
         )
         self._checks(self.df)
+
+    def for_country_subset(self, parameters: Parameters, disease: str, countries: List[str]) -> "Gp":
+        """Rebuild this analysis's Global Plan with its own inputs and country lists."""
+        scoped = copy(parameters)
+        scoped.int_store = parameters.int_store.copy()
+        selected = set(countries)
+        partner_countries = selected.intersection(self._partner_data.countries)
+        modelled_countries = selected.intersection(self._model_results.countries)
+        scoped.int_store[disease] = {
+            **parameters.get(disease),
+            "PORTFOLIO_COUNTRIES": [
+                country for country in parameters.get_portfolio_countries_for(disease)
+                if country in partner_countries
+            ],
+            "MODELLED_COUNTRIES": [
+                country for country in parameters.get_modelled_countries_for(disease)
+                if country in modelled_countries
+            ],
+        }
+        return type(self)(
+            fixed_gp=self._fixed_gp,
+            model_results=self._model_results,
+            partner_data=self._partner_data,
+            parameters=scoped,
+            **self._build_options,
+        )
 
     def _build_df(self, *args, **kwargs) -> pd.DataFrame:
         """Reads in the data and return a pd.DataFrame with multi-index (country, year, indicator) and columns
