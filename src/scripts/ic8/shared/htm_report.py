@@ -1,27 +1,14 @@
-from typing import Dict, Any, NamedTuple
+from typing import Dict, Any
 
 import openpyxl
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.chart import Reference, LineChart
 
-from tgftools.analysis import PortfolioProjection
 from tgftools.filehandler import Parameters
 from tgftools.report import Report
+from tgftools.report_workbooks import SetOfPortfolioProjections
 from tgftools.utils import get_root_path, matmul
-
-
-class SetOfPortfolioProjections(NamedTuple):
-    IC: PortfolioProjection  # The main forward projection scenario for the investment case
-    CF_InfAve: PortfolioProjection  # The counterfactual projection scenario to compute infections averted
-    # (N.B., we may have multiple different ones for different diseases)
-    CF_LivesSaved: PortfolioProjection  # The counterfactual projection scenario to compute lives saved
-    # (N.B., we may have multiple different ones for different diseases)
-    CF_LivesSaved_Malaria: pd.DataFrame  # The counterfactual for lives saved for malaria
-    CF_InfectionsAverted_Malaria: pd.DataFrame  # The counterfactual for lives saved for malaria
-    PARTNER: pd.DataFrame  # Dataframe containing partner data needed for reporting
-    CF_forgraphs: pd.DataFrame  # Dataframe containing GP needed for reporting (N.B., may differ by disease)
-    Info: Dict # Dictionary containing all the information on the ananlysis including files used and technical information
 
 
 class HTMReport(Report):

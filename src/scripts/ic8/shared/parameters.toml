@@ -30,7 +30,7 @@ APPROACH_B_METHODS = ['ga_backwards', 'ga_forwards']  # Methods for optimisation
 # Add or remove case-sensitive column names from resources/countries/region_information.csv.
 # A 1 includes the country in the group. A 0 or blank excludes it.
 # Use [] for only the full report. Set RUN_ANALYSIS = true after editing the list or flag membership.
-REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS = ["COE", "ARABLEAGUE", "OIC", "PKU", "SSA", "Johannes"]
+REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS = []
 
 # --------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------

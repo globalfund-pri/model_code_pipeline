@@ -802,15 +802,10 @@ class Analysis:
 
         if self.disease_name != 'HIV':
             # Define which countries to sum up.
-            country_subset_param = self.parameters.country_subset
-            if country_subset_param == 'ALL':
-                gp_data = self.database.gp.df['central'].unstack()
-            elif self.disease_name =="TB":
-                from scripts.ic8.tb.tb_analysis import get_tb_database_subset
-                gp_data = get_tb_database_subset(country_subset_param=country_subset_param).gp.df['central'].unstack()
-            elif self.disease_name =="MALARIA":
-                from scripts.ic8.malaria.malaria_analysis import get_malaria_database_subset
-                gp_data = get_malaria_database_subset(load_data_from_raw_files=False, country_subset_param=country_subset_param).gp.df['central'].unstack()
+            gp = self.database.gp
+            if self.parameters.country_subset != "ALL":
+                gp = gp.for_country_subset(self.parameters, self.disease_name, self.country_subset)
+            gp_data = gp.df["central"].unstack()
         else:
             # Get GP for HIV
             gp_data = self.portfolio_projection_counterfactual(self.EXPECTED_GP_SCENARIO[0])

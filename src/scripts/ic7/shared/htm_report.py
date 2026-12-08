@@ -1,27 +1,14 @@
-from typing import Dict, Any, NamedTuple
+from typing import Dict, Any
 
 import openpyxl
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.chart import Reference, LineChart
 
-from tgftools.analysis import PortfolioProjection
 from tgftools.filehandler import Parameters
 from tgftools.report import Report
+from tgftools.report_workbooks import SetOfPortfolioProjections
 from tgftools.utils import get_root_path, matmul
-
-
-class SetOfPortfolioProjections(NamedTuple):
-    IC: PortfolioProjection  # The main forward projection scenario for the investment case
-    CF_InfAve: PortfolioProjection  # The counterfactual projection scenario to compute infections averted
-    # (N.B., we may have multiple different ones for different diseases)
-    CF_LivesSaved: PortfolioProjection  # The counterfactual projection scenario to compute lives saved
-    # (N.B., we may have multiple different ones for different diseases)
-    CF_LivesSaved_Malaria: pd.DataFrame  # The counterfactual for lives saved for malaria
-    CF_InfectionsAverted_Malaria: pd.DataFrame  # The counterfactual for lives saved for malaria
-    PARTNER: pd.DataFrame  # Dataframe containing partner data needed for reporting
-    CF_forgraphs: pd.DataFrame  # Dataframe containing GP needed for reporting (N.B., may differ by disease)
-    Info: Dict # Dictionary containing all the information on the ananlysis including files used and technical information
 
 
 class HTMReport(Report):
@@ -54,6 +41,9 @@ class HTMReport(Report):
 
     def get_key_stats_hiv(self) -> Dict[str, float]:
         """Generate the incidence reduction between 2026 and 2020, per disease"""
+        if not self.hiv.IC.country_results:
+            return {}
+
 
         # Generate output relating cases
         hiv_cases_2020 = self.hiv.IC.portfolio_results["cases"].at[2020, "model_central"]
@@ -110,6 +100,9 @@ class HTMReport(Report):
 
     def get_key_stats_tb(self) -> Dict[str, float]:
         """ Get the key stats for tb.  """
+        if not self.tb.IC.country_results:
+            return {}
+
 
         # Generate output relating to cases
         tb_cases_2020 = self.tb.IC.portfolio_results["cases"].at[2020, "model_central"]
@@ -194,6 +187,9 @@ class HTMReport(Report):
 
     def get_key_stats_malaria(self) -> Dict[str, float]:
         """ Get the key stats for malaria.  """
+        if not self.malaria.IC.country_results:
+            return {}
+
 
         # Generate output relating to cases
         malaria_cases_2020 = self.malaria.IC.portfolio_results["cases"].at[2020, "model_central"]
@@ -253,40 +249,42 @@ class HTMReport(Report):
 
     def get_lives_saved(self) -> Dict[str, float]:
         """Save a graph to the outputs directory"""
+        min_count = 0 if self.parameters.country_subset == "ALL" else 1
+
 
         # Get lives saved for HIV
-        hiv_deaths_2021_2026_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2021, 2026), "model_central"].sum()
+        hiv_deaths_2021_2026_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2021, 2026), "model_central"].sum(min_count=min_count)
         hiv_deaths_2021_2026_cf = self.hiv.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
         lives_saved_hiv_2021_2026 = hiv_deaths_2021_2026_cf - hiv_deaths_2021_2026_ic
 
-        hiv_deaths_2024_2026_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2024, 2026), "model_central"].sum()
+        hiv_deaths_2024_2026_ic = self.hiv.IC.portfolio_results["deaths"].loc[slice(2024, 2026), "model_central"].sum(min_count=min_count)
         hiv_deaths_2024_2026_cf = self.hiv.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2024, 2026), "model_central"].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
         lives_saved_hiv_2024_2026 = hiv_deaths_2024_2026_cf - hiv_deaths_2024_2026_ic
 
         # Get lives saved for TB
         tb_deaths_hivneg_2021_2026_ic = self.tb.IC.portfolio_results["deathshivneg"].loc[
-            slice(2020, 2026), "model_central"].sum()
+            slice(2020, 2026), "model_central"].sum(min_count=min_count)
         tb_deaths_hivneg_2021_2026_cf = self.tb.IC.portfolio_results["deathsnotxhivneg"].loc[
-            slice(2020, 2026), "model_central"].sum()
+            slice(2020, 2026), "model_central"].sum(min_count=min_count)
         lives_saved_tb_hivneg_2021_2026 = tb_deaths_hivneg_2021_2026_cf - tb_deaths_hivneg_2021_2026_ic
 
         tb_deaths_hivneg_2024_2026_ic = self.tb.IC.portfolio_results["deathshivneg"].loc[
-            slice(2024, 2026), "model_central"].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
         tb_deaths_hivneg_2024_2026_cf = self.tb.IC.portfolio_results["deathsnotxhivneg"].loc[
-            slice(2024, 2026), "model_central"].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
         lives_saved_tb_hivneg_2024_2026 = tb_deaths_hivneg_2024_2026_cf - tb_deaths_hivneg_2024_2026_ic
 
         # Get lives saved for malaria
         malaria_deaths_2021_2026_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2020, 2026), "model_central"].sum()
-        malaria_deaths_2021_2026_cf = self.malaria.CF_LivesSaved_Malaria.loc[2020:2026].sum()
+            slice(2020, 2026), "model_central"].sum(min_count=min_count)
+        malaria_deaths_2021_2026_cf = self.malaria.CF_LivesSaved_Malaria.loc[2020:2026].sum(min_count=min_count)
         lives_saved_malaria_2021_2026 = malaria_deaths_2021_2026_cf - malaria_deaths_2021_2026_ic
 
         malaria_deaths_2024_2026_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2024, 2026), "model_central"].sum()
-        malaria_deaths_2024_2026_cf = self.malaria.CF_LivesSaved_Malaria.loc[2024:2026].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
+        malaria_deaths_2024_2026_cf = self.malaria.CF_LivesSaved_Malaria.loc[2024:2026].sum(min_count=min_count)
         lives_saved_malaria_2024_2026 = malaria_deaths_2024_2026_cf - malaria_deaths_2024_2026_ic
 
         return {
@@ -300,23 +298,25 @@ class HTMReport(Report):
 
     def get_infections_averted(self) -> dict[str, Any]:
         """ Generate infections averted """
+        min_count = 0 if self.parameters.country_subset == "ALL" else 1
+
 
         # Get infections averted for HIV
-        hiv_cases_2024_2026_ic = self.hiv.IC.portfolio_results["cases"].loc[slice(2024, 2026), "model_central"].sum()
+        hiv_cases_2024_2026_ic = self.hiv.IC.portfolio_results["cases"].loc[slice(2024, 2026), "model_central"].sum(min_count=min_count)
         hiv_cases_2024_2026_cf = self.hiv.CF_InfAve.portfolio_results["cases"].loc[
-            slice(2024, 2026), "model_central"].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
         infections_averted_2024_2026_hiv = hiv_cases_2024_2026_cf - hiv_cases_2024_2026_ic
 
         # Get infections averted for TB
-        tb_cases_2024_2026_ic = self.tb.IC.portfolio_results["cases"].loc[slice(2024, 2026), "model_central"].sum()
+        tb_cases_2024_2026_ic = self.tb.IC.portfolio_results["cases"].loc[slice(2024, 2026), "model_central"].sum(min_count=min_count)
         tb_cases_2024_2026_cf = self.tb.CF_InfAve.portfolio_results["cases"].loc[
-            slice(2024, 2026), "model_central"].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
         infections_averted_2024_2026_tb = tb_cases_2024_2026_cf - tb_cases_2024_2026_ic
 
         # Get infections averted for malaria
         malaria_cases_2024_2026_ic = self.malaria.IC.portfolio_results["cases"].loc[
-            slice(2024, 2026), "model_central"].sum()
-        malaria_cases_2024_2026_cf = self.malaria.CF_InfectionsAverted_Malaria.loc[2024:2026].sum()
+            slice(2024, 2026), "model_central"].sum(min_count=min_count)
+        malaria_cases_2024_2026_cf = self.malaria.CF_InfectionsAverted_Malaria.loc[2024:2026].sum(min_count=min_count)
         infections_averted_2024_2026_malaria = malaria_cases_2024_2026_cf - malaria_cases_2024_2026_ic
 
         return {
@@ -411,6 +411,8 @@ class HTMReport(Report):
 
     def get_combined_stats(self) -> dict[str, Any]:
         """ Generate combined stats """
+        min_count = 0 if self.parameters.country_subset == "ALL" else 1
+
 
         # Get deaths in 2020 for each disease
         hiv_deaths_2020 = self.hiv.IC.portfolio_results["deaths"].at[2020, "model_central"]
@@ -426,19 +428,19 @@ class HTMReport(Report):
 
         # Get sum of deaths from IC for 2021 to 2026
         hiv_deaths_2021_2026_ic = self.hiv.IC.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
         tb_deaths_2021_2026_ic = self.tb.IC.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
         malaria_deaths_2021_2026_ic = self.malaria.IC.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
 
         # Get deaths averted from CFs for 2021 to 2026
         hiv_deaths_2021_2026_cf = self.hiv.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
         tb_deaths_2021_2026_cf = self.tb.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
         malaria_deaths_2021_2026_cf = self.malaria.CF_LivesSaved.portfolio_results["deaths"].loc[
-            slice(2021, 2026), "model_central"].sum()
+            slice(2021, 2026), "model_central"].sum(min_count=min_count)
 
         # Compute deaths averted
         hiv_deaths_averted_2021_2026 = hiv_deaths_2021_2026_cf - hiv_deaths_2021_2026_ic
