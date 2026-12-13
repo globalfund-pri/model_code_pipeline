@@ -1,15 +1,13 @@
 """Summarise changes in country disease-burden categories under the IC.
 
-Burden is defined as projected deaths per capita.  The Low/Medium/High
-thresholds are the disease-specific tertiles in the first year of the
-Investment Case projection.  Those thresholds are held fixed in later years;
-otherwise recalculating tertiles each year would (almost) force one third of
-countries into every category and obscure genuine changes in burden.
+Burden is defined as projected deaths per capita. Cutoffs are calculated for
+each disease in the first year listed in ``YEARS_FOR_FUNDING`` in the IC8
+parameters. The analysis starts in that baseline year and uses the same cutoffs
+for all subsequent years.
 
 Running this module writes an Excel workbook containing the definitions,
-annual category membership, and year-to-year transitions::
-
-    python -m scripts.ic8.analyses.country_transitions
+annual category membership, and year-to-year transitions. Edit the settings
+at the top of the script before running it.
 
 Malaria uses population at risk (``par``) as its population denominator,
 because that is the population measure supplied in the malaria model dump.
@@ -18,30 +16,46 @@ HIV and TB use ``population``.
 
 from __future__ import annotations
 
-import argparse
 from itertools import product
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping
 
 import pandas as pd
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from tgftools.filehandler import Parameters
 from tgftools.utils import get_root_path
 
 
-# Set the cutoffs at the first and second tertiles of projected deaths per
-# capita for each disease in the baseline year. Use the first projection year
-# unless a baseline year is supplied, and apply the same cutoffs to every year.
-# Low includes the first cutoff. Medium lies above the first cutoff and includes
-# the second. High lies above the second cutoff.
-BURDEN_CATEGORIES = ("Low", "Medium", "High")
-BURDEN_QUANTILES = (1 / 3, 2 / 3)
+# Paths can be absolute or relative to the repository root.
+root = get_root_path()
+INPUT_DIRECTORY = root / "outputs/dump_files"
+OUTPUT_FILE = root / "outputs/country_burden_transitions.xlsx"
+DEFAULT_SCENARIO = "IC"
+
+
+# The baseline is the first year in IC8's YEARS_FOR_FUNDING: this is when the initial categories are determined.
+parameters = Parameters(
+    root / "src" / "scripts" / "ic8" / "shared" / "parameters.toml"
+)
+BASELINE_YEAR = parameters.get("YEARS_FOR_FUNDING")[0]
+
+# List categories from lowest to highest. Each number is the inclusive upper
+# quantile of that disease's baseline burden (0.25 means the 25th percentile).
+# Use strictly increasing quantiles between 0 and 1, and end with None for
+# the category covering all rates above the last cutoff.
+BURDEN_CATEGORY_QUANTILES = {
+    "Low": 1 / 3,
+    "Medium": 2 / 3,
+    "High": None,
+}
+BURDEN_CATEGORIES = tuple(BURDEN_CATEGORY_QUANTILES)
+
 DEFAULT_DENOMINATORS = {
     "hiv": "population",
     "tb": "population",
     "malaria": "par",
 }
-DEFAULT_SCENARIO = "IC"
 RATE_MULTIPLIER = 100_000
 
 
@@ -77,7 +91,7 @@ def calculate_country_burden(
 
     Only central estimates are used to assign burden categories.  The source
     data must contain exactly one deaths and denominator row for each
-    country-year in the requested scenario.
+    country-year in the requested scenario from the baseline year onward.
     """
     required_columns = {
         "year",
@@ -97,7 +111,8 @@ def calculate_country_burden(
         (projection["scenario_descriptor"] == scenario)
         & projection["indicator"].isin(("deaths", denominator_indicator)),
         ["year", "country", "indicator", "model_central"],
-    ].copy()
+    ]
+    selected = selected.loc[selected["year"].astype(int) >= BASELINE_YEAR]
 
     available_indicators = set(selected["indicator"])
     required_indicators = {"deaths", denominator_indicator}
@@ -172,9 +187,8 @@ def calculate_country_burden(
 
 def assign_burden_categories(
     burden: pd.DataFrame,
-    baseline_year: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Assign categories using fixed, disease-specific baseline tertiles."""
+    """Assign initial categories as defined."""
     required_columns = {"disease", "year", "country", "deaths_per_capita"}
     missing_columns = required_columns.difference(burden.columns)
     if missing_columns:
@@ -183,81 +197,79 @@ def assign_burden_categories(
             f"{', '.join(sorted(missing_columns))}"
         )
 
+    if not BURDEN_CATEGORIES or any(
+        name in {"", "disease", "year", "Total"} for name in BURDEN_CATEGORIES
+    ):
+        raise ValueError(
+            "Use at least one category and avoid blank names, disease, year, and Total"
+        )
+    *quantiles, last_cutoff = BURDEN_CATEGORY_QUANTILES.values()
+    valid_quantiles = all(
+        isinstance(quantile, (int, float)) and 0 < quantile < 1
+        for quantile in quantiles
+    )
+    if (
+        last_cutoff is not None
+        or not valid_quantiles
+        or sorted(set(quantiles)) != quantiles
+    ):
+        raise ValueError(
+            "Burden category quantiles must be strictly increasing between 0 and 1, "
+            "with None for the final category"
+        )
+
     classified_frames: list[pd.DataFrame] = []
     definition_rows: list[dict[str, object]] = []
-    low, medium, high = BURDEN_CATEGORIES
 
     for disease, disease_data in burden.groupby("disease", sort=True):
-        first_year = int(disease_data["year"].min())
-        definition_year = first_year if baseline_year is None else baseline_year
-        baseline = disease_data.loc[disease_data["year"] == definition_year]
+        baseline = disease_data.loc[disease_data["year"] == BASELINE_YEAR]
         if baseline.empty:
             raise ValueError(
-                f"{disease}: baseline year {definition_year} is not available"
+                f"{disease}: baseline year {BASELINE_YEAR} is not available"
             )
         if baseline["deaths_per_capita"].isna().any():
             raise ValueError(f"{disease}: baseline burden contains missing values")
 
-        low_max, medium_max = baseline["deaths_per_capita"].quantile(
-            BURDEN_QUANTILES
-        )
-        if pd.isna(low_max) or pd.isna(medium_max):
-            raise ValueError(f"{disease}: could not calculate baseline tertiles")
+        cutoffs = baseline["deaths_per_capita"].quantile(quantiles)
+        if cutoffs.isna().any():
+            raise ValueError(f"{disease}: could not calculate baseline cutoffs")
 
         classified = disease_data.copy()
-        categories = pd.Series(high, index=classified.index)
-        categories.loc[
-            classified["deaths_per_capita"] <= medium_max
-        ] = medium
-        categories.loc[classified["deaths_per_capita"] <= low_max] = low
-        classified["burden_category"] = pd.Categorical(
-            categories, categories=BURDEN_CATEGORIES, ordered=True
+        # With side="left", rates equal to a cutoff enter the lower category.
+        category_codes = cutoffs.searchsorted(
+            classified["deaths_per_capita"], side="left"
+        )
+        classified["burden_category"] = pd.Categorical.from_codes(
+            category_codes, categories=BURDEN_CATEGORIES, ordered=True
         )
         classified_frames.append(classified)
 
-        definition_rows.extend(
-            [
+        baseline_counts = classified.loc[
+            classified["year"] == BASELINE_YEAR, "burden_category"
+        ].value_counts()
+        cutoff_rates = (cutoffs * RATE_MULTIPLIER).tolist()
+        lower_bounds = [None, *cutoff_rates]
+        upper_bounds = [*cutoff_rates, None]
+        for category, lower, upper in zip(BURDEN_CATEGORIES, lower_bounds, upper_bounds):
+            definition = "deaths per 100,000"
+            if upper is not None:
+                definition = f"{definition} <= {upper:.6g}"
+                if lower is not None:
+                    definition = f"{lower:.6g} < {definition}"
+            elif lower is not None:
+                definition = f"{definition} > {lower:.6g}"
+
+            definition_rows.append(
                 {
                     "disease": disease,
-                    "baseline_year": definition_year,
-                    "category": low,
-                    "definition": f"deaths per 100,000 <= {low_max * RATE_MULTIPLIER:.6g}",
-                    "lower_bound_deaths_per_100k": 0.0,
-                    "upper_bound_deaths_per_100k": low_max * RATE_MULTIPLIER,
-                    "baseline_country_count": int(
-                        (baseline["deaths_per_capita"] <= low_max).sum()
-                    ),
-                },
-                {
-                    "disease": disease,
-                    "baseline_year": definition_year,
-                    "category": medium,
-                    "definition": (
-                        f"{low_max * RATE_MULTIPLIER:.6g} < deaths per 100,000 "
-                        f"<= {medium_max * RATE_MULTIPLIER:.6g}"
-                    ),
-                    "lower_bound_deaths_per_100k": low_max * RATE_MULTIPLIER,
-                    "upper_bound_deaths_per_100k": medium_max * RATE_MULTIPLIER,
-                    "baseline_country_count": int(
-                        (
-                            (baseline["deaths_per_capita"] > low_max)
-                            & (baseline["deaths_per_capita"] <= medium_max)
-                        ).sum()
-                    ),
-                },
-                {
-                    "disease": disease,
-                    "baseline_year": definition_year,
-                    "category": high,
-                    "definition": f"deaths per 100,000 > {medium_max * RATE_MULTIPLIER:.6g}",
-                    "lower_bound_deaths_per_100k": medium_max * RATE_MULTIPLIER,
-                    "upper_bound_deaths_per_100k": pd.NA,
-                    "baseline_country_count": int(
-                        (baseline["deaths_per_capita"] > medium_max).sum()
-                    ),
-                },
-            ]
-        )
+                    "baseline_year": BASELINE_YEAR,
+                    "category": category,
+                    "definition": definition,
+                    "lower_bound_deaths_per_100k": 0.0 if lower is None else lower,
+                    "upper_bound_deaths_per_100k": pd.NA if upper is None else upper,
+                    "baseline_country_count": int(baseline_counts[category]),
+                }
+            )
 
     classified_burden = pd.concat(classified_frames, ignore_index=True)
     definitions = pd.DataFrame(definition_rows)
@@ -354,6 +366,18 @@ def make_transition_tables(
             transitions.insert(0, "disease", disease)
             transition_frames.append(transitions)
 
+    if not transition_frames:
+        return (
+            pd.DataFrame(columns=[
+                "disease", "from_year", "to_year", "from_category", "to_category",
+                "country_count", "countries",
+            ]),
+            pd.DataFrame(columns=[
+                "disease", "from_year", "to_year", "country", "from_category",
+                "to_category", "transition",
+            ]),
+        )
+
     detail = pd.concat(transition_frames, ignore_index=True)
     detail["transition"] = (
         detail["from_category"].astype(str)
@@ -403,7 +427,6 @@ def build_transition_tables(
     projections: Mapping[str, pd.DataFrame],
     denominators: Mapping[str, str] = DEFAULT_DENOMINATORS,
     scenario: str = DEFAULT_SCENARIO,
-    baseline_year: int | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Build all burden-category output tables from disease projections."""
     missing_diseases = set(denominators).difference(projections)
@@ -425,9 +448,7 @@ def build_transition_tables(
         ],
         ignore_index=True,
     )
-    classified, definitions = assign_burden_categories(
-        burden, baseline_year=baseline_year
-    )
+    classified, definitions = assign_burden_categories(burden)
     definitions.insert(2, "scenario_descriptor", scenario)
     definitions.insert(
         3,
@@ -533,60 +554,18 @@ def generate_country_transition_workbook(
     input_directory: Path,
     output_file: Path,
     scenario: str = DEFAULT_SCENARIO,
-    baseline_year: int | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Load projection dumps, make tables, write them, and return them."""
     projections = load_projection_dumps(input_directory)
-    tables = build_transition_tables(
-        projections,
-        scenario=scenario,
-        baseline_year=baseline_year,
-    )
+    tables = build_transition_tables(projections, scenario=scenario)
     write_transition_workbook(tables, output_file)
     return tables
 
 
-def parse_args(args: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse command-line arguments."""
-    root = get_root_path()
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--input-directory",
-        type=Path,
-        default=root / "outputs" / "dump_files",
-        help="Directory containing dump_ic_hiv.csv, dump_ic_tb.csv, and dump_ic_malaria.csv",
-    )
-    parser.add_argument(
-        "--output-file",
-        type=Path,
-        default=root / "outputs" / "country_burden_transitions.xlsx",
-        help="Excel workbook to create",
-    )
-    parser.add_argument(
-        "--scenario",
-        default=DEFAULT_SCENARIO,
-        help="Scenario descriptor to analyse (default: IC)",
-    )
-    parser.add_argument(
-        "--baseline-year",
-        type=int,
-        default=None,
-        help="Year used to define tertiles (default: first available year)",
-    )
-    return parser.parse_args(args)
-
-
-def main(args: Sequence[str] | None = None) -> Path:
-    """Command-line entry point. Return the generated workbook path."""
-    options = parse_args(args)
-    generate_country_transition_workbook(
-        input_directory=options.input_directory,
-        output_file=options.output_file,
-        scenario=options.scenario,
-        baseline_year=options.baseline_year,
-    )
-    print(f"Wrote country burden transition tables to {options.output_file}")
-    return options.output_file
+def main() -> None:
+    """Write the workbook using the settings at the top of the script."""
+    generate_country_transition_workbook(INPUT_DIRECTORY, OUTPUT_FILE)
+    print(f"\nWrote country burden transition tables to {OUTPUT_FILE}\n")
 
 
 if __name__ == "__main__":
