@@ -29,7 +29,13 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from tgftools.utils import get_root_path
 
 
+# Set the cutoffs at the first and second tertiles of projected deaths per
+# capita for each disease in the baseline year. Use the first projection year
+# unless a baseline year is supplied, and apply the same cutoffs to every year.
+# Low includes the first cutoff. Medium lies above the first cutoff and includes
+# the second. High lies above the second cutoff.
 BURDEN_CATEGORIES = ("Low", "Medium", "High")
+BURDEN_QUANTILES = (1 / 3, 2 / 3)
 DEFAULT_DENOMINATORS = {
     "hiv": "population",
     "tb": "population",
@@ -168,12 +174,7 @@ def assign_burden_categories(
     burden: pd.DataFrame,
     baseline_year: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Assign categories using fixed, disease-specific baseline tertiles.
-
-    Values at or below the first tertile are Low, values above the first and
-    at or below the second tertile are Medium, and values above the second
-    tertile are High.
-    """
+    """Assign categories using fixed, disease-specific baseline tertiles."""
     required_columns = {"disease", "year", "country", "deaths_per_capita"}
     missing_columns = required_columns.difference(burden.columns)
     if missing_columns:
@@ -184,6 +185,7 @@ def assign_burden_categories(
 
     classified_frames: list[pd.DataFrame] = []
     definition_rows: list[dict[str, object]] = []
+    low, medium, high = BURDEN_CATEGORIES
 
     for disease, disease_data in burden.groupby("disease", sort=True):
         first_year = int(disease_data["year"].min())
@@ -197,17 +199,17 @@ def assign_burden_categories(
             raise ValueError(f"{disease}: baseline burden contains missing values")
 
         low_max, medium_max = baseline["deaths_per_capita"].quantile(
-            [1 / 3, 2 / 3]
+            BURDEN_QUANTILES
         )
         if pd.isna(low_max) or pd.isna(medium_max):
             raise ValueError(f"{disease}: could not calculate baseline tertiles")
 
         classified = disease_data.copy()
-        categories = pd.Series("High", index=classified.index)
+        categories = pd.Series(high, index=classified.index)
         categories.loc[
             classified["deaths_per_capita"] <= medium_max
-        ] = "Medium"
-        categories.loc[classified["deaths_per_capita"] <= low_max] = "Low"
+        ] = medium
+        categories.loc[classified["deaths_per_capita"] <= low_max] = low
         classified["burden_category"] = pd.Categorical(
             categories, categories=BURDEN_CATEGORIES, ordered=True
         )
@@ -218,7 +220,7 @@ def assign_burden_categories(
                 {
                     "disease": disease,
                     "baseline_year": definition_year,
-                    "category": "Low",
+                    "category": low,
                     "definition": f"deaths per 100,000 <= {low_max * RATE_MULTIPLIER:.6g}",
                     "lower_bound_deaths_per_100k": 0.0,
                     "upper_bound_deaths_per_100k": low_max * RATE_MULTIPLIER,
@@ -229,7 +231,7 @@ def assign_burden_categories(
                 {
                     "disease": disease,
                     "baseline_year": definition_year,
-                    "category": "Medium",
+                    "category": medium,
                     "definition": (
                         f"{low_max * RATE_MULTIPLIER:.6g} < deaths per 100,000 "
                         f"<= {medium_max * RATE_MULTIPLIER:.6g}"
@@ -246,7 +248,7 @@ def assign_burden_categories(
                 {
                     "disease": disease,
                     "baseline_year": definition_year,
-                    "category": "High",
+                    "category": high,
                     "definition": f"deaths per 100,000 > {medium_max * RATE_MULTIPLIER:.6g}",
                     "lower_bound_deaths_per_100k": medium_max * RATE_MULTIPLIER,
                     "upper_bound_deaths_per_100k": pd.NA,
