@@ -25,6 +25,9 @@ REGIONAL_SUBSET_OF_COUNTRIES_FOR_OUTPUTS_OF_ANALYSIS_CLASS = "ALL"        # COUL
 APPROACH_B_METHODS = [              # Methods for optimisation, see ApproachB class for others
             "ga_forwards",
             "ga_backwards"]
+# APPROACH_B_COUNTRIES_NOT_TO_FUND = []       # A list of countries that are forced to receive $0 from TGF
+# ( The key 'APPROACH_B_COUNTRIES_NOT_TO_FUND' was not include in IC7 runs as all countries were included.
+#  This is equivalent to declaring an empty a list. It is included here as a comment for completeness.)
 # --------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------

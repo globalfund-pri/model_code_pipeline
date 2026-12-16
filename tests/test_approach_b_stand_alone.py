@@ -337,3 +337,66 @@ def test_optimisation_using_dummy_country_profiles_when_tgf_funding_is_large(tmp
             solutions['ga: backwards'].total_result.cost]),
         rtol=0.001
     )
+
+
+# --- Test Suite for Forcing Certain Countries to Not Received Global Fund Funding ----
+
+@pytest.mark.parametrize(
+    "method",                       # <--- iterate over all the approach_b methods
+    [
+        "ga_forwards",
+        "ga_backwards",
+        "global_start_at_a",
+        "global_start_at_random",
+        "local_start_at_a",
+        "local_start_at_random",
+    ],
+)
+@pytest.mark.parametrize(
+    # For each potential value for 'APPROACH_B_COUNTRIES_NOT_TO_FUND' declare the correct TGF allocation to each country
+    ("countries_not_to_fund", "expected_budget_shares"),
+    [
+        # Exclude no country, one country or the other, or both: the excluded country should get $0 from TGF
+        pytest.param([], None, id="no-exclusions"),
+        pytest.param(["A"], {"A": 0, "B": 1}, id="exclude-A"),
+        pytest.param(["B"], {"B": 0, "A": 1}, id="exclude-B"),
+        pytest.param(["A", "B"], {"A": 0, "B": 0}, id="exclude-both"),
+
+        # Check that things still work if we exclude an unknown country (error isn't through, but any recognised country
+        #  is correctly excluded).
+        pytest.param(["UNKNOWN"], None, id="unknown-country"),
+        pytest.param(["B", "UNKNOWN"], {"B": 0, "A": 1}, id="exclude-B-and-unknown"),
+    ],
+)
+def test_approach_b_countries_not_to_fund(
+    analysis, method, countries_not_to_fund, expected_budget_shares
+):
+    # Create Approach B object (without any restrictions on which countries should receive TGF funding)
+    unrestricted = ApproachB(**analysis.get_data_frames_for_approach_b())
+    total_tgf_budget = unrestricted.tgf_budget
+
+    # Create Approach B object (with restrictions on which countries should receive TGF funding)
+    restricted = ApproachB(**analysis.get_data_frames_for_approach_b(), countries_not_to_fund=countries_not_to_fund)
+
+    # Run the chosen optimisation method on the ApproachB object with the restrictions
+    result = restricted.do_approach_b(methods=[method], provide_best_only=True)
+
+    # First, just check that all the TGF budget has been allocated (if some countries are not excluded)
+    if not ("A" in countries_not_to_fund) and ("B" in countries_not_to_fund):
+        assert sum(result.tgf_budget_by_country.values()) == pytest.approx(total_tgf_budget , rel=0.0001)
+
+    # Compute the share of the TGF budget that each country has received.
+    share_of_budget = {
+        country: result.tgf_budget_by_country[country] / total_tgf_budget
+        for country in result.tgf_budget_by_country
+    }
+
+    # If there are exclusions check that the share of the TGF budget for each country is as expected.
+    # (expected_budget_shares is None if no exclusions are specified, or they are only specified for an unknown country)
+    if expected_budget_shares is not None:
+        for country, expected_share in expected_budget_shares.items():
+            assert share_of_budget[country] == pytest.approx(expected_share, rel=0.0001)
+
+    # - check all countries represented and they the non-TGF budgets are the same as in the unrestricted approach B object
+    assert result.tgf_budget_by_country.keys() == unrestricted.tgf_budgets.keys()
+    assert result.non_tgf_budget_by_country == unrestricted.non_tgf_budgets
